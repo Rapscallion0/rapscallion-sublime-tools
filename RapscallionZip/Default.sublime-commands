@@ -32,6 +32,26 @@
         "command": "rapscallion_filter_zip"
     },
     {
+        "caption": "Raps: Zip - Refresh Archive Tree",
+        "command": "rapscallion_zip_refresh"
+    },
+    {
+        "caption": "Raps: Zip - Expand All Folders",
+        "command": "rapscallion_zip_expand_all"
+    },
+    {
+        "caption": "Raps: Zip - Collapse All Folders",
+        "command": "rapscallion_zip_collapse_all"
+    },
+    {
+        "caption": "Raps: Zip - Extract Selected Entry to Folder…",
+        "command": "rapscallion_zip_extract_selected"
+    },
+    {
+        "caption": "Raps: Zip - Copy Selected Inner Path",
+        "command": "rapscallion_zip_copy_inner_path"
+    },
+    {
         "caption": "Raps: Zip - Extract Archive to Folder",
         "command": "rapscallion_extract_zip"
     }

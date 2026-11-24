@@ -1,0 +1,77 @@
+[
+    {
+        "caption": "Preferences",
+        "mnemonic": "n",
+        "id": "preferences",
+        "children": [
+            {
+                "caption": "Package Settings",
+                "mnemonic": "P",
+                "id": "package-settings",
+                "children": [
+                    {
+                        "caption": "Rapscallion Tools",
+                        "id": "rapscallion-tools",
+                        "children": [
+                            {
+                                "caption": "SMS Script IntelliSense",
+                                "children": [
+                                    {
+                                        "caption": "Settings",
+                                        "command": "edit_settings",
+                                        "args": {
+                                            "base_file": "${packages}/RapscallionSMSScript/RapscallionSMSScript.sublime-settings",
+                                            "default": "{\n    $0\n}\n"
+                                        }
+                                    },
+                                    {
+                                        "caption": "Key Bindings",
+                                        "command": "edit_settings",
+                                        "args": {
+                                            "base_file": "${packages}/RapscallionSMSScript/Default ($platform).sublime-keymap",
+                                            "default": "[\n    $0\n]\n"
+                                        }
+                                    },
+                                    {
+                                        "caption": "-"
+                                    },
+                                    {
+                                        "caption": "Toggle SMS Script in Current View",
+                                        "command": "sms_toggle_view"
+                                    },
+                                    {
+                                        "caption": "Cycle Macro Prefix (@ / ® / © / Ž)",
+                                        "command": "sms_cycle_macro_prefix"
+                                    },
+                                    {
+                                        "caption": "Test Date / FMT Expression…",
+                                        "command": "sms_test_expression"
+                                    },
+                                    {
+                                        "caption": "Go to Wizard Variable Definition",
+                                        "command": "sms_goto_wizard_var_definition"
+                                    },
+                                    {
+                                        "caption": "Lint Active Buffer",
+                                        "command": "sms_lint_buffer"
+                                    },
+                                    {
+                                        "caption": "-"
+                                    },
+                                    {
+                                        "caption": "Open SMS Script Reference (HTML Sheet)",
+                                        "command": "sms_show_docs"
+                                    },
+                                    {
+                                        "caption": "Generate SMS Script Markdown Docs",
+                                        "command": "sms_generate_docs"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+]

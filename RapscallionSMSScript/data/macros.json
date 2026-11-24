@@ -1,0 +1,1281 @@
+{
+    "schema_version": 1,
+    "macros": [
+        {
+            "name": "@date",
+            "aliases": [
+                "@DATE"
+            ],
+            "family": "DATE",
+            "status": "draft",
+            "summary": "Replacement macro: format a SQL date using a @D-style specification (D<a><b><c>[+/-###]).",
+            "description": "Replacement macro that formats a SQL date (MM/DD/YYYY) using the same specification as @D without the leading '@' (D<a><b><c>[+/-###]). A nested macro (e.g. @FMT or @WIZGET) can be used for SQLdate.",
+            "variants": [
+                {
+                    "id": "date_basic",
+                    "signature": "@date(SQLdate, D<a><b><c>[+/-###])",
+                    "snippet": "@date(${1:SQLdate},${2:DXDF})",
+                    "params": [
+                        {
+                            "name": "SQLdate",
+                            "required": true,
+                            "description": "Source date in SQL format (MM/DD/YYYY), or a nested macro such as @WIZGET(DATE) or @FMT(...)."
+                        },
+                        {
+                            "name": "D<a><b><c>[+/-###]",
+                            "required": true,
+                            "description": "Target format using the @D macro specification without '@' (e.g. DIDF, DXDF, DSDF-001)."
+                        }
+                    ],
+                    "returns": "Formatted date string (substituted inline)."
+                }
+            ],
+            "examples": [
+                {
+                    "code": "@date(SQLdate,DIDF)",
+                    "description": "Formatting the SQL date to international format (YYYYMMDD)."
+                },
+                {
+                    "code": "@DATE(@WIZGET(DATE),DXDF)",
+                    "description": "Format wizard DATE parameter into XML format (YYYY-MM-DD) (from backup_reseller.sqi)."
+                }
+            ],
+            "notes": [
+                "First argument must evaluate to a SQL date (MM/DD/YYYY); use @FMT(...) nested inside @date(...) if converting from another date format.",
+                "Second argument must follow the @D<a><b><c>[+/-###] format without the leading '@'."
+            ],
+            "see_also": [
+                "@Dabc",
+                "@Dabcdef",
+                "@FMT"
+            ]
+        },
+        {
+            "name": "@Dabc",
+            "aliases": [
+                "@D"
+            ],
+            "family": "DATE",
+            "status": "draft",
+            "summary": "Dynamic date token with format (a), period (b), boundary (c), and optional day offset (+/-###).",
+            "description": "Generates a formatted date relative to the current soft date (or system date when b='S'). Syntax: @D<a><b><c>[+/-###]. Also usable as source format inside @FMT(D<a><b><c>, value).",
+            "variants": [
+                {
+                    "id": "dabc_basic",
+                    "signature": "@D<a><b><c>[+/-###]",
+                    "snippet": "@D${1:S}${2:W}${3:D}",
+                    "params": [
+                        {
+                            "name": "a (Format)",
+                            "required": true,
+                            "description": "Output date format code (S, J, I, D, M, Y, W, 6, 5, 3, A, F, 2, X, P, L)."
+                        },
+                        {
+                            "name": "b (Period)",
+                            "required": true,
+                            "description": "Reference period: D (Day), W (Week), M (Month), Y (Year), C (Century), S (Current system date, not soft date)."
+                        },
+                        {
+                            "name": "c (Boundary)",
+                            "required": true,
+                            "description": "D (Start) or F (Finish)."
+                        },
+                        {
+                            "name": "+/-### (Offset)",
+                            "required": false,
+                            "description": "Optional offset in days (e.g., -001, +010)."
+                        }
+                    ],
+                    "returns": "Formatted date string."
+                }
+            ],
+            "examples": [
+                {
+                    "code": "@DSWD",
+                    "description": "Start (first day) of the current week in SQL format (MM/DD/YYYY)."
+                },
+                {
+                    "code": "@DSWF",
+                    "description": "End (last day) of the current week in SQL format (MM/DD/YYYY)."
+                },
+                {
+                    "code": "@DSDF",
+                    "description": "Current soft day in SQL format (MM/DD/YYYY) (seen in backup_reseller.sqi & xStore_clt_chk_chg.sqi)."
+                },
+                {
+                    "code": "@DISD / @DISD+001",
+                    "description": "Today's date (20261113) and tomorrow's date (20261114) in International format."
+                },
+                {
+                    "code": "@DSWD-001",
+                    "description": "Start of the current week minus 1 day (SQL format)."
+                },
+                {
+                    "code": "@DJWD+010",
+                    "description": "Start of the current week plus 10 days (Julian format YYYYDDD)."
+                },
+                {
+                    "code": "@FMT(DXDD,'2007-06-03')",
+                    "description": "Convert XML date 2007-06-03 to SQL using DXDD as the source format in @FMT."
+                }
+            ],
+            "notes": [
+                "Case-insensitive (@dsdf is valid), though uppercase (@DSDF) is preferred.",
+                "When used inside @FMT or as the 2nd argument to @date, omit the leading '@' (e.g. DXDD, DXDF, DIDF)."
+            ],
+            "see_also": [
+                "@Dabcdef",
+                "@date",
+                "@FMT"
+            ]
+        },
+        {
+            "name": "@Dabcdef",
+            "aliases": [],
+            "family": "DATE",
+            "status": "draft",
+            "summary": "Extended dynamic date token with period arithmetic (+/- <period> <count> <D|F>).",
+            "description": "Generates a formatted date by adding or subtracting days, weeks, months, or years from the reference period, then snapping to start (D) or finish (F). Syntax: @D<a><b><+|-> <d:D|W|M|Y> <e:#> <f:D|F>.",
+            "variants": [
+                {
+                    "id": "dabcdef_extended",
+                    "signature": "@D<a><b><+|-> <D|W|M|Y> <#> <D|F>",
+                    "snippet": "@D${1:S}${2:M}${3:-}${4:M}${5:1}${6:D}",
+                    "params": [
+                        {
+                            "name": "a (Format)",
+                            "required": true,
+                            "description": "Output date format code (same as @Dabc)."
+                        },
+                        {
+                            "name": "b (Period)",
+                            "required": true,
+                            "description": "Reference period (D, W, M, Y, C, S)."
+                        },
+                        {
+                            "name": "c (+/-)",
+                            "required": true,
+                            "description": "+ to add, - to subtract."
+                        },
+                        {
+                            "name": "d (Period)",
+                            "required": true,
+                            "description": "Period to add/subtract: D (Days), W (Weeks), M (Months), Y (Years)."
+                        },
+                        {
+                            "name": "e (# Count)",
+                            "required": true,
+                            "description": "Number of periods (as many digits as required; system reads until F or D)."
+                        },
+                        {
+                            "name": "f (Boundary)",
+                            "required": true,
+                            "description": "D (Start of period) or F (End of period) after arithmetic."
+                        }
+                    ],
+                    "returns": "Formatted date string."
+                }
+            ],
+            "examples": [
+                {
+                    "code": "@DSM-M1D",
+                    "description": "First day of the previous month in SQL format (MM/DD/YYYY)."
+                }
+            ],
+            "notes": [
+                "Case-insensitive, though uppercase is preferred."
+            ],
+            "see_also": [
+                "@Dabc",
+                "@date",
+                "@FMT"
+            ]
+        },
+        {
+            "name": "@wizreset",
+            "aliases": ["@WIZRESET"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Reset all parameters in the wizard pool.",
+            "description": "Clears and resets all parameters currently stored in the wizard parameter pool.",
+            "variants": [
+                {
+                    "id": "wizreset_basic",
+                    "signature": "@wizreset",
+                    "snippet": "@WIZRESET;",
+                    "params": [],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZRESET;", "description": "Reset all pool parameters before configuring a new step (backup_reseller.sqi)."}
+            ],
+            "notes": [],
+            "see_also": ["@wizset", "@wizrpl", "@wizclr"]
+        },
+        {
+            "name": "@wizset",
+            "aliases": ["@WIZSET"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Assign a value to a wizard variable without overwriting an existing value.",
+            "description": "Assigns `value` to `var` in the parameter pool only if `var` is not already set.",
+            "variants": [
+                {
+                    "id": "wizset_basic",
+                    "signature": "@wizset(var=value);",
+                    "snippet": "@WIZSET(${1:var}=${2:value});",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Target variable name."},
+                        {"name": "value", "required": true, "description": "Value or macro expression to assign."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZSET(DATE=@DSDF);", "description": "Initialize DATE to current soft date if not already set (backup_reseller.sqi)."}
+            ],
+            "notes": ["Does not overwrite if `var` already exists in the pool; use @wizrpl to force overwrite."],
+            "see_also": ["@wizrpl", "@wizget", "@wizclr"]
+        },
+        {
+            "name": "@wizrpl",
+            "aliases": ["@WIZRPL"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Assign a value to a wizard variable, overwriting any existing value.",
+            "description": "Assigns `value` to `var` in the parameter pool and overwrites it if `var` already exists.",
+            "variants": [
+                {
+                    "id": "wizrpl_basic",
+                    "signature": "@wizrpl(var=value);",
+                    "snippet": "@WIZRPL(${1:var}=${2:value});",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Target variable name (supports bracket notation like HEADER_DCT[F913])."},
+                        {"name": "value", "required": true, "description": "Value or macro expression to assign."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZRPL(F902=@DBGEN(F902,1));", "description": "Generate and store a new batch number (xStore_clt_chk_chg.sqi)."},
+                {"code": "@WIZRPL(HEADER_DCT[F913]=CHANGED CUSTOMER RECORDS FROM @STORE@TER);", "description": "Set dictionary field parameter."}
+            ],
+            "notes": [],
+            "see_also": ["@wizset", "@wizget", "@wizclr"]
+        },
+        {
+            "name": "@wizclr",
+            "aliases": ["@WIZCLR"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Erase a variable from the wizard parameter pool.",
+            "description": "Removes or clears `var` from the wizard parameter pool.",
+            "variants": [
+                {
+                    "id": "wizclr_basic",
+                    "signature": "@wizclr(var);",
+                    "snippet": "@WIZCLR(${1:var});",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Variable name to erase."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZCLR(HEADER_DCT[F913]);", "description": "Clear temporary header description parameter (xStore_clt_chk_chg.sqi)."}
+            ],
+            "notes": [],
+            "see_also": ["@wizreset", "@wizset", "@wizrpl"]
+        },
+        {
+            "name": "@wizget",
+            "aliases": ["@WIZGET"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Replacement macro: return the value of a wizard variable.",
+            "description": "Retrieves and substitutes the current value of `var` from the wizard parameter pool.",
+            "variants": [
+                {
+                    "id": "wizget_basic",
+                    "signature": "@wizget(var)",
+                    "snippet": "@WIZGET(${1:var})",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Variable name to read."}
+                    ],
+                    "returns": "The stored string value of `var`."
+                }
+            ],
+            "examples": [
+                {"code": "@DATE(@WIZGET(DATE),DXDF)", "description": "Read DATE parameter and format as XML date (backup_reseller.sqi)."},
+                {"code": "FROM @WIZGET(BATCH)", "description": "Substitute batch table name into SQL query (xStore_clt_chk_chg.sqi)."}
+            ],
+            "notes": [],
+            "see_also": ["@wizset", "@wizrpl", "@wizexist"]
+        },
+        {
+            "name": "@wizexist",
+            "aliases": ["@WIZEXIST"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Return 1 if a parameter exists in the pool, otherwise 0.",
+            "description": "Checks whether `param` exists in the wizard parameter pool and returns boolean `1` or `0`.",
+            "variants": [
+                {
+                    "id": "wizexist_basic",
+                    "signature": "@wizexist(param)",
+                    "snippet": "@WIZEXIST(${1:param})",
+                    "params": [
+                        {"name": "param", "required": true, "description": "Parameter name to check."}
+                    ],
+                    "returns": "`1` if `param` exists, `0` otherwise."
+                }
+            ],
+            "examples": [
+                {"code": "@wizexist(BATCH)", "description": "Check if BATCH parameter is defined."}
+            ],
+            "notes": [],
+            "see_also": ["@wizexistall", "@wizget"]
+        },
+        {
+            "name": "@wizexistall",
+            "aliases": ["@WIZEXISTALL"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Return 1 if any parameter in the pool starts with a prefix, otherwise 0.",
+            "description": "Checks whether any parameter in the wizard parameter pool starts with `param1` and returns `1` or `0`.",
+            "variants": [
+                {
+                    "id": "wizexistall_basic",
+                    "signature": "@wizexistall(param1)",
+                    "snippet": "@WIZEXISTALL(${1:param1})",
+                    "params": [
+                        {"name": "param1", "required": true, "description": "Parameter name prefix to match."}
+                    ],
+                    "returns": "`1` if any matching parameter exists, `0` otherwise."
+                }
+            ],
+            "examples": [
+                {"code": "@wizexistall(FIL1)", "description": "Check if any parameter starting with FIL1 exists."}
+            ],
+            "notes": [],
+            "see_also": ["@wizexist", "@wizget"]
+        },
+        {
+            "name": "@wizinit",
+            "aliases": ["@WIZINIT"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Initialize wizard dialog before adding UI prompt commands.",
+            "description": "Begins a wizard UI block; subsequent @wiz* UI commands are queued until @wizdisplay is called.",
+            "variants": [
+                {
+                    "id": "wizinit_basic",
+                    "signature": "@wizinit",
+                    "snippet": "@WIZINIT;",
+                    "params": [],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZINIT;\n@WIZDATE(DATE);\n@WIZDISPLAY;", "description": "Prompt user for DATE (backup_reseller.sqi)."}
+            ],
+            "notes": [],
+            "see_also": ["@wizdisplay", "@wizedit", "@wizmenu", "@wizfil", "@wizdetail", "@wizdate"]
+        },
+        {
+            "name": "@wizdisplay",
+            "aliases": ["@WIZDISPLAY"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Display the wizard UI built since @wizinit.",
+            "description": "Renders and executes the interactive wizard dialog containing all @wiz* UI commands queued after @wizinit.",
+            "variants": [
+                {
+                    "id": "wizdisplay_basic",
+                    "signature": "@wizdisplay",
+                    "snippet": "@WIZDISPLAY;",
+                    "params": [],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZINIT;\n@WIZDATE(DATE);\n@WIZDISPLAY;", "description": "Display the date prompt dialog."}
+            ],
+            "notes": [],
+            "see_also": ["@wizinit"]
+        },
+        {
+            "name": "@wizedit",
+            "aliases": ["@WIZEDIT"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Display a text entry box inside a wizard dialog.",
+            "description": "Prompts the user for text input and stores the result in `var`.",
+            "variants": [
+                {
+                    "id": "wizedit_basic",
+                    "signature": "@wizedit(var[=text1][,text2])",
+                    "snippet": "@WIZEDIT(${1:var}=${2:text1},${3:title})",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Variable name to store entered text."},
+                        {"name": "text1", "required": false, "description": "Default text shown in the input field."},
+                        {"name": "text2", "required": false, "description": "Title/label for the input box."}
+                    ],
+                    "returns": "Nothing (assigns input to `var`)."
+                }
+            ],
+            "examples": [
+                {"code": "@wizedit(NOTE=Default,Enter Note)", "description": "Prompt user for a note with default value."}
+            ],
+            "notes": [],
+            "see_also": ["@wizinit", "@wizdisplay", "@wizmenu"]
+        },
+        {
+            "name": "@wizmenu",
+            "aliases": ["@WIZMENU"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Display a choice list inside a wizard dialog.",
+            "description": "Displays a list of choices and assigns the selected value to `var`.",
+            "variants": [
+                {
+                    "id": "wizmenu_basic",
+                    "signature": "@wizmenu(var=title,choice1=val,choice2=val,...);",
+                    "snippet": "@WIZMENU(${1:var}=${2:title},${3:choice1}=${4:val1},${5:choice2}=${6:val2});",
+                    "params": [
+                        {"name": "var=title", "required": true, "description": "Wizard variable name `var` and dialog title `title`."},
+                        {"name": "choiceN=val", "required": true, "description": "One or more `DisplayChoice=Value` pairs; selecting `choiceN` stores `val` into `var`."}
+                    ],
+                    "returns": "Nothing (assigns selected `val` to `var`)."
+                }
+            ],
+            "examples": [
+                {"code": "@wizmenu(MODE=Select Mode,Full=1,Delta=2)", "description": "Display a two-option menu."}
+            ],
+            "notes": [],
+            "see_also": ["@wizinit", "@wizdisplay", "@wizfil"]
+        },
+        {
+            "name": "@wizfil",
+            "aliases": ["@WIZFIL"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Display a SQL-backed choice list inside a wizard dialog.",
+            "description": "Populates a wizard choice list from a SQL query (range `var1` to `var2`, using `CAST(...)` to control column widths) and configures the selection form via `@wizfil(FRM,...)`.",
+            "variants": [
+                {
+                    "id": "wizfil_sql",
+                    "signature": "@wizfil(var1,[var2],SQL)",
+                    "snippet": "@WIZFIL(${1:var1},${2:},${3:SELECT ...})",
+                    "annotation": "WIZ • SQL Query",
+                    "summary": "Populate a wizard choice list from a SQL SELECT query (range var1 to var2).",
+                    "params": [
+                        {"name": "var1", "required": true, "description": "Start variable / filter identifier."},
+                        {"name": "var2", "required": false, "description": "Optional end range variable."},
+                        {"name": "SQL", "required": true, "description": "SQL SELECT query; use CAST(col as CHAR(n)) to control column widths."}
+                    ],
+                    "returns": "Nothing."
+                },
+                {
+                    "id": "wizfil_frm",
+                    "signature": "@wizfil(FRM,LABEL=title,FIELD=fieldToChoose,DEFAULT=whichOne)",
+                    "snippet": "@WIZFIL(FRM,LABEL=${1:title},FIELD=${2:fieldToChoose},DEFAULT=${3:1})",
+                    "annotation": "WIZ • Form Config",
+                    "summary": "Configure the label, return field, and default row for a @wizfil selection form.",
+                    "params": [
+                        {"name": "FRM", "required": true, "description": "Literal keyword `FRM` to configure the form."},
+                        {"name": "LABEL", "required": true, "description": "Title/prompt label for the list."},
+                        {"name": "FIELD", "required": true, "description": "Column/field name to return."},
+                        {"name": "DEFAULT", "required": false, "description": "Default row index or selection."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {
+                    "code": "@WIZINIT;\n@WIZFIL(FIL1,,SELECT CAST(F902 as CHAR(10)) as F902,F913 FROM HEADER_BAT WHERE F916='ALLOW_BAT' ORDER BY F902);\n@WIZFIL(FRM,label=SELECT A BATCH,field=F902,default=1);\n@WIZDISPLAY;",
+                    "description": "Display a batch selection list from HEADER_BAT."
+                }
+            ],
+            "notes": ["To control column widths in the list, CAST each column in the SQL SELECT."],
+            "see_also": ["@wizinit", "@wizdisplay", "@wizmenu"]
+        },
+        {
+            "name": "@wizdetail",
+            "aliases": ["@WIZDETAIL"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Display a period selector box (Day, Week, Month, Year, Period, Fiscal).",
+            "description": "Displays a wizard box prompting the user to choose a reporting/detail period.",
+            "variants": [
+                {
+                    "id": "wizdetail_basic",
+                    "signature": "@wizdetail(DETAIL=D|W|M|Y|P|F)",
+                    "snippet": "@WIZDETAIL(DETAIL=${1:D})",
+                    "params": [
+                        {"name": "DETAIL", "required": true, "description": "Period code: D (Day), W (Week), M (Month), Y (Year), P (Period), F (Fiscal)."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@wizdetail(DETAIL=D)", "description": "Prompt for period defaulting to Day."}
+            ],
+            "notes": [],
+            "see_also": ["@wizinit", "@wizdisplay", "@wizdate"]
+        },
+        {
+            "name": "@wizdate",
+            "aliases": ["@WIZDATE"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Display a date prompt box inside a wizard dialog.",
+            "description": "Displays a date input/picker box in the wizard UI for the specified `date` variable.",
+            "variants": [
+                {
+                    "id": "wizdate_basic",
+                    "signature": "@wizdate(var);",
+                    "snippet": "@WIZDATE(${1:DATE});",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Variable name (can be anything) where the selected date will be stored."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZSET(DATE=@DSDF);\n@WIZINIT;\n@WIZDATE(DATE);\n@WIZDISPLAY;", "description": "Prompt user for DATE defaulted to current soft date (backup_reseller.sqi)."}
+            ],
+            "notes": [],
+            "see_also": ["@wizinit", "@wizdisplay", "@wizdetail"]
+        },
+        {
+            "name": "@fmt",
+            "aliases": ["@FMT"],
+            "family": "FMT",
+            "status": "approved",
+            "summary": "Format dates, numbers, strings, multiline labels, conditional (CMP) branches, substring positions (POS), and character conversions.",
+            "description": "Versatile formatting and evaluation macro supporting non-SQL source date conversion to SQL date, conditional if/else (`CMP`), substring search (`POS`), ASCII character generation (`CHR`), numeric/currency/percentage formatting, string slicing/alignment, word-wrapped multiline label formatting, barcode/UPC helpers, null suppression, and HTML/URL/JS/quote/space escaping.",
+            "variants": [
+                {
+                    "id": "fmt_date",
+                    "signature": "@fmt(D<a><b><c>, NonSqlDate)",
+                    "snippet": "@FMT(${1:DXDD},${2:NonSqlDate})",
+                    "annotation": "FMT • Date → SQL",
+                    "summary": "Convert a non-SQL date from source format D<a><b><c> (e.g. DXDD, DWDD) into SQL format (MM/DD/YYYY).",
+                    "params": [
+                        {"name": "D<a><b><c>", "required": true, "description": "Source date format using @D specification without '@' (e.g. DXDD for XML date, DWDD for Windows date)."},
+                        {"name": "NonSqlDate", "required": true, "description": "Source date string or nested macro (e.g. '2007-06-03', @dbSELECT(...))."}
+                    ],
+                    "returns": "Date converted to SQL date format (MM/DD/YYYY)."
+                },
+                {
+                    "id": "fmt_cmp",
+                    "signature": "@fmt(CMP, 'condition', 'true', 'false')",
+                    "snippet": "@FMT(CMP,${1:'condition'},${2:'true'},${3:'false'})",
+                    "annotation": "FMT • If/Else (CMP)",
+                    "summary": "Conditional comparison (if/else): evaluate 'true' or 'false' branch (use ® or © for deferred macros).",
+                    "params": [
+                        {"name": "CMP", "required": true, "description": "Literal keyword `CMP` for if/else conditional evaluation."},
+                        {"name": "condition", "required": true, "description": "Comparison expression (e.g. `@WIZGET(LAST_INV)=` or `'a'='b'`)."},
+                        {"name": "true", "required": true, "description": "Result or command evaluated when condition is true (use `®` or `©` instead of `@` for deferred macros)."},
+                        {"name": "false", "required": true, "description": "Result or command evaluated when condition is false (use `®` or `©` instead of `@` for deferred macros)."}
+                    ],
+                    "returns": "Evaluated `true` or `false` branch."
+                },
+                {
+                    "id": "fmt_pos",
+                    "signature": "@fmt(POS, what_to_find, what_to_search_in)",
+                    "snippet": "@FMT(POS,${1:what_to_find},${2:what_to_search_in})",
+                    "annotation": "FMT • Position (POS)",
+                    "summary": "Find 1-based position of a substring or match against a ';'-delimited list ('300;400;500'); returns 0 if not found.",
+                    "params": [
+                        {"name": "POS", "required": true, "description": "Literal keyword `POS` for substring or multi-value position search."},
+                        {"name": "what_to_find", "required": true, "description": "Substring or value to find (e.g. `ta` or `@wizget(Value)`)."},
+                        {"name": "what_to_search_in", "required": true, "description": "Target string or semicolon-delimited list of values (e.g. `total` or `'300;400;500'`)."}
+                    ],
+                    "returns": "1-based character position (or `1` if matched in semicolon list), `0` if not found."
+                },
+                {
+                    "id": "fmt_chr",
+                    "signature": "@fmt(CHR, ascii_code)",
+                    "snippet": "@FMT(CHR,${1:27})",
+                    "annotation": "FMT • ASCII (CHR)",
+                    "summary": "Return the ASCII character for ascii_code (e.g. 65 → 'A', 27 → Escape to stop script execution).",
+                    "params": [
+                        {"name": "CHR", "required": true, "description": "Literal keyword `CHR` to return an ASCII character."},
+                        {"name": "ascii_code", "required": true, "description": "ASCII decimal code (e.g. `65` returns `A`; `27` returns Escape to stop script execution)."}
+                    ],
+                    "returns": "ASCII character corresponding to `ascii_code`."
+                },
+                {
+                    "id": "fmt_numeric",
+                    "signature": "@fmt($w:d | #w:d | %w:d | !c:w:d, field)",
+                    "snippet": "@FMT(\\$${1:10}:${2:2},${3:field})",
+                    "annotation": "FMT • Numeric",
+                    "summary": "Format a numeric field as currency ($w:d), quantity (#w:d), percentage (%w:d), or custom-padded quantity (!c:w:d).",
+                    "params": [
+                        {"name": "format", "required": true, "description": "Numeric spec: `$w:d` (amount using Windows setting), `#w:d` (quantity), `%w:d` (percentage), or `!c:w:d` (quantity padded with char `c` to width `w` with `d` decimals)."},
+                        {"name": "field", "required": true, "description": "Numeric value or field to format."}
+                    ],
+                    "returns": "Formatted numeric string."
+                },
+                {
+                    "id": "fmt_string",
+                    "signature": "@fmt(L<n> | R<n> | C<n> | S<start>:<len>, string)",
+                    "snippet": "@FMT(${1:L20},${2:string})",
+                    "annotation": "FMT • String Slice",
+                    "summary": "Slice or align a string: left N chars (L<n>), right N chars (R<n>), center in N chars (C<n>), or substring (S<start>:<len>).",
+                    "params": [
+                        {"name": "slice_spec", "required": true, "description": "`L<n>` (first `n` chars), `R<n>` (last `n` chars), `C<n>` (center in `n` chars), or `S<start>:<len>` (1-based start and length)."},
+                        {"name": "string", "required": true, "description": "Source string or macro expression."}
+                    ],
+                    "returns": "Sliced or aligned string."
+                },
+                {
+                    "id": "fmt_multiline",
+                    "signature": "@fmt(M|L|R|C<1..4>:<max_len>, string)",
+                    "snippet": "@FMT(${1:M}${2:1}:${3:20},${4:@WIZGET(F29)})",
+                    "annotation": "FMT • Multi-Line",
+                    "summary": "Word-wrap a label string across up to 4 lines (M1..M4, or justified L1..L4, R1..R4, C1..C4) without cutting words.",
+                    "params": [
+                        {"name": "line_spec", "required": true, "description": "Word-wrap line selector (`M1`..`M4`, or justified `L1`..`L4` left, `R1`..`R4` right, `C1`..`C4` center) followed by `:<max_len>`."},
+                        {"name": "string", "required": true, "description": "Source text to word-wrap without cutting words."}
+                    ],
+                    "returns": "The specified wrapped line (1 to 4) up to `max_len` characters."
+                },
+                {
+                    "id": "fmt_special",
+                    "signature": "@fmt(code, value)",
+                    "snippet": "@FMT(${1:UPPER},${2:value})",
+                    "annotation": "FMT • Special/Conv",
+                    "summary": "Apply special formatting (UPPER, TRIM, TRIMZERO, Z#, LEN, MOD10, LTR, NUL/NUS/NUD, FLG, UPC/I2OF5) or escaping (2HTML, 2URL, 2JS, 2QUOT, 2SPACE, SPACE2).",
+                    "params": [
+                        {"name": "code", "required": true, "description": "Special formatting or character conversion code (see Reference Tables)."},
+                        {"name": "value", "required": true, "description": "Input value, field, or nested macro."}
+                    ],
+                    "returns": "Formatted or converted string."
+                }
+            ],
+            "examples": [
+                {"code": "@FMT(DXDD,'2007-06-03')", "description": "Convert XML date 2007-06-03 to SQL format."},
+                {"code": "@WIZRPL(LAST_INV=@FMT(DWDD,@dbSELECT(SELECT MAX(F254) FROM DATA_REG ...)));", "description": "Convert Windows-formatted date returned from @dbSELECT into SQL date."},
+                {"code": "@FMT(CMP,@WIZGET(LAST_INV)=,'®WIZRPL(F253=@DATE(@WIZGET(F254),DSWD))','®WIZRPL(F253=®DATE(®WIZGET(LAST_INV),DSD+001))');", "description": "Conditional if/else using ® (Alt+0174) for deferred macro execution in branches."},
+                {"code": "©WIZRPL(SMTPSUBJECT=@FMT(CMP,@WIZGET(SUBJECT)=,Customer communication,@WIZGET(SUBJECT)));", "description": "Default empty SUBJECT to 'Customer communication' inside a <dbtable> loop using ©."},
+                {"code": "@FMT(POS,ta,total)", "description": "Returns 3 (1-based position of 'ta' in 'total', or 0 if not found)."},
+                {"code": "@FMT(POS,@wizget(Value),'300;400;500')", "description": "Returns 1 if Value is 300, 400, or 500."},
+                {"code": "©wizrpl(TF1822=@FMT(Z#,@FMT(R8,@dbHOT(HOT_IDX,F1822))));", "description": "Take rightmost 8 characters of HOT_IDX and strip leading zeros with Z#."},
+                {"code": "©wizrpl(TMSG=@FMT(2HTML,@wizget(TMSG)));", "description": "Escape string for safe HTML output."},
+                {"code": "@FMT(CHR,27)", "description": "Emit ASCII 27 (Escape) to stop execution of a script."},
+                {"code": "@FMT(M1:20,@WIZGET(F29))\n@FMT(M2:20,@WIZGET(F22))\n@FMT(M3:20,@WIZGET(F255))", "description": "Word-wrap label fields across multiple 20-character lines without cutting words."}
+            ],
+            "notes": [
+                "When converting dates with @FMT(D<a><b><c>, NonSqlDate), the D<a><b><c> argument specifies the SOURCE format (unlike @date where it specifies the target format).",
+                "Inside @FMT(CMP, 'condition', 'true', 'false') branches or <dbtable> loops, use `®` (Alt+0174) or `©` instead of `@` to defer macro evaluation.",
+                "Use `@FMT(CHR,27)` (Escape) to stop the execution of a script.",
+                "Multi-line formatting supports up to 4 lines (`M1`..`M4`), and `M` can be replaced with `L` (left), `R` (right), or `C` (center) justification."
+            ],
+            "see_also": ["@date", "@Dabc", "@wizget"]
+        },
+        {
+            "name": "@dbSelect",
+            "aliases": ["@dbSELECT", "@DBSELECT"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Execute a SQL query inline and return the scalar result.",
+            "description": "Evaluates a single-value SQL SELECT query against the active database connection and substitutes the first column of the first returned row.",
+            "variants": [
+                {
+                    "id": "dbselect_basic",
+                    "signature": "@dbSELECT(SQL)",
+                    "snippet": "@dbSELECT(${1:SELECT ...})",
+                    "params": [
+                        {"name": "SQL", "required": true, "description": "SQL SELECT query returning a scalar value."}
+                    ],
+                    "returns": "First column of the first returned row, or empty string if no rows match."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZRPL(LAST_INV=@FMT(DWDD,@dbSELECT(SELECT MAX(F254) FROM DATA_REG)));", "description": "Query the latest invoice date and format it."}
+            ],
+            "notes": ["Ensure subqueries return a single column and row to avoid truncation."],
+            "see_also": ["@dbRow", "@dbTable", "@dbView"]
+        },
+        {
+            "name": "@dbGen",
+            "aliases": ["@dbGEN", "@DBGEN"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Generate and increment a sequential counter in the database.",
+            "description": "Reads and increments a system sequence/batch counter field (e.g. F902 batch number).",
+            "variants": [
+                {
+                    "id": "dbgen_basic",
+                    "signature": "@dbGEN(field, increment)",
+                    "snippet": "@DBGEN(${1:F902},${2:1})",
+                    "params": [
+                        {"name": "field", "required": true, "description": "Target counter field identifier (e.g. F902)."},
+                        {"name": "increment", "required": false, "description": "Optional step size (defaults to 1)."}
+                    ],
+                    "returns": "Newly generated sequence value."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZRPL(F902=@DBGEN(F902,1));", "description": "Allocate a new batch number for F902."}
+            ],
+            "notes": [],
+            "see_also": ["@dbHot", "@wizrpl"]
+        },
+        {
+            "name": "@dbHot",
+            "aliases": ["@dbHOT", "@DBHOT"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Read a field from a named record/dictionary buffer such as HOT_IDX or HEADER_DCT.",
+            "description": "Looks up a column value from an active in-memory database row or hot buffer.",
+            "variants": [
+                {
+                    "id": "dbhot_basic",
+                    "signature": "@dbHOT(buffer_name, field)",
+                    "snippet": "@dbHOT(${1:HOT_IDX},${2:F1822})",
+                    "params": [
+                        {"name": "buffer_name", "required": true, "description": "Buffer or dictionary table name (e.g. HOT_IDX)."},
+                        {"name": "field", "required": true, "description": "Field code to extract."}
+                    ],
+                    "returns": "Field value as a string."
+                }
+            ],
+            "examples": [
+                {"code": "©wizrpl(TF1822=@FMT(Z#,@FMT(R8,@dbHOT(HOT_IDX,F1822))));", "description": "Read field F1822 from HOT_IDX inside a loop."}
+            ],
+            "notes": ["Inside <dbtable> loops, defer evaluation with © or ®."],
+            "see_also": ["@dbDct", "@dbRow"]
+        },
+        {
+            "name": "@dbRow",
+            "aliases": ["@dbROW", "@DBROW"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Return the current iteration row index inside a database loop or table.",
+            "description": "Substitutes the 1-based row number currently processed by `<dbtable>` or query iteration.",
+            "variants": [
+                {
+                    "id": "dbrow_basic",
+                    "signature": "@dbRow([table])",
+                    "snippet": "@dbROW",
+                    "params": [
+                        {"name": "table", "required": false, "description": "Optional table identifier when multiple loops exist."}
+                    ],
+                    "returns": "Current row counter."
+                }
+            ],
+            "examples": [
+                {"code": "@dbRow", "description": "Insert current row number in output."}
+            ],
+            "notes": [],
+            "see_also": ["@dbTable", "@dbHot"]
+        },
+        {
+            "name": "@dbDct",
+            "aliases": ["@dbDCT", "@DBDCT"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Read metadata or field description from the SMS data dictionary.",
+            "description": "Queries dictionary definitions (labels, types, lengths) for a table or field code.",
+            "variants": [
+                {
+                    "id": "dbdct_basic",
+                    "signature": "@dbDCT(table, field[, attr])",
+                    "snippet": "@dbDCT(${1:OBJ_TAB},${2:F01})",
+                    "params": [
+                        {"name": "table", "required": true, "description": "Target table name."},
+                        {"name": "field", "required": true, "description": "Target field name."},
+                        {"name": "attr", "required": false, "description": "Optional dictionary attribute."}
+                    ],
+                    "returns": "Dictionary metadata value."
+                }
+            ],
+            "examples": [
+                {"code": "@dbDCT(HEADER_DCT,F913)", "description": "Look up dictionary metadata for HEADER_DCT.F913."}
+            ],
+            "notes": [],
+            "see_also": ["@dbHot", "@dbZ"]
+        },
+        {
+            "name": "@dbZ",
+            "aliases": ["@DBZ"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Execute a silent/zero-output database command or row-count check.",
+            "description": "Evaluates a database statement cleanly without emitting standard query headers, useful for batch status checks or row cleanup.",
+            "variants": [
+                {
+                    "id": "dbz_basic",
+                    "signature": "@dbZ(SQL)",
+                    "snippet": "@dbZ(${1:SQL})",
+                    "params": [
+                        {"name": "SQL", "required": true, "description": "SQL statement to execute."}
+                    ],
+                    "returns": "Command execution status or count."
+                }
+            ],
+            "examples": [
+                {"code": "@dbZ(DELETE FROM TMP_WRK);", "description": "Clear a temporary table."}
+            ],
+            "notes": [],
+            "see_also": ["@dbSelect", "@EXEC"]
+        },
+        {
+            "name": "@dbView",
+            "aliases": ["@dbVIEW", "@DBVIEW"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Execute or query an SMS view template block.",
+            "description": "Evaluates a named database view or formatted result block.",
+            "variants": [
+                {
+                    "id": "dbview_basic",
+                    "signature": "@dbView(view_name[, SQL])",
+                    "snippet": "@dbView(${1:view_name})",
+                    "params": [
+                        {"name": "view_name", "required": true, "description": "View template identifier."},
+                        {"name": "SQL", "required": false, "description": "Optional query filter."}
+                    ],
+                    "returns": "Rendered view output."
+                }
+            ],
+            "examples": [
+                {"code": "@dbView(RPT_SUMMARY)", "description": "Invoke RPT_SUMMARY database view."}
+            ],
+            "notes": [],
+            "see_also": ["@dbTable", "@dbSelect"]
+        },
+        {
+            "name": "@dbTable",
+            "aliases": ["@dbTABLE", "@DBTABLE"],
+            "family": "DB",
+            "status": "approved",
+            "summary": "Iterate over SQL result rows inside `<dbtable>` / `@dbTable` blocks.",
+            "description": "Defines or substitutes fields within a multi-row SQL table iteration block. Use deferred prefixes (`©` or `®`) for per-row macros.",
+            "variants": [
+                {
+                    "id": "dbtable_basic",
+                    "signature": "@dbTable(SQL)",
+                    "snippet": "@dbTable(${1:SELECT ...})",
+                    "params": [
+                        {"name": "SQL", "required": true, "description": "SQL SELECT driving the row iteration."}
+                    ],
+                    "returns": "Iterated row block output."
+                }
+            ],
+            "examples": [
+                {"code": "@dbTable(SELECT F01,F02 FROM OBJ_TAB)", "description": "Iterate OBJ_TAB rows."}
+            ],
+            "notes": ["Defer inner wizard or format calls with © or ® inside <dbtable> loops."],
+            "see_also": ["@dbRow", "@dbHot", "@dbSelect"]
+        },
+        {
+            "name": "@wizTarget",
+            "aliases": ["@WIZTARGET"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Set or query the target destination (file, printer, viewer) for wizard output.",
+            "description": "Configures or returns the output target channel for wizard script execution.",
+            "variants": [
+                {
+                    "id": "wiztarget_basic",
+                    "signature": "@wizTarget([target])",
+                    "snippet": "@WIZTARGET(${1:target})",
+                    "params": [
+                        {"name": "target", "required": false, "description": "Optional output target identifier."}
+                    ],
+                    "returns": "Configured target string."
+                }
+            ],
+            "examples": [
+                {"code": "@WIZTARGET(FILE)", "description": "Route output to file target."}
+            ],
+            "notes": [],
+            "see_also": ["@wizinit", "@wizdisplay"]
+        },
+        {
+            "name": "@wizIsBlank",
+            "aliases": ["@WIZISBLANK"],
+            "family": "WIZ",
+            "status": "approved",
+            "summary": "Return 1 if a wizard variable is unset or empty/whitespace, otherwise 0.",
+            "description": "Checks whether `var` is undefined, empty, or whitespace-only in the wizard pool.",
+            "variants": [
+                {
+                    "id": "wizisblank_basic",
+                    "signature": "@wizIsBlank(var)",
+                    "snippet": "@WIZISBLANK(${1:var})",
+                    "params": [
+                        {"name": "var", "required": true, "description": "Wizard variable name to test."}
+                    ],
+                    "returns": "`1` if blank/unset, `0` if non-empty."
+                }
+            ],
+            "examples": [
+                {"code": "@FMT(CMP,@WIZISBLANK(STORE)=1,'@WIZSET(STORE=001)','')", "description": "Default STORE when blank."}
+            ],
+            "notes": [],
+            "see_also": ["@wizexist", "@wizget"]
+        },
+        {
+            "name": "@EXEC",
+            "aliases": ["@exec"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Execute an external SQL script, SIL script, or OS batch command.",
+            "description": "Invokes another script or command from within an SMS control/SQI script.",
+            "variants": [
+                {
+                    "id": "exec_basic",
+                    "signature": "@EXEC(command_or_script)",
+                    "snippet": "@EXEC(${1:script.sqi})",
+                    "params": [
+                        {"name": "command_or_script", "required": true, "description": "Script path or executable command."}
+                    ],
+                    "returns": "Execution status."
+                }
+            ],
+            "examples": [
+                {"code": "@EXEC(backup_reseller.sqi);", "description": "Run external SQI script."}
+            ],
+            "notes": [],
+            "see_also": ["@MACSIL", "@IMPORT_SIL", "@DEPLOY"]
+        },
+        {
+            "name": "@MACSIL",
+            "aliases": ["@macsil"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Execute a SIL file generation or SIL macro transformation.",
+            "description": "Processes a template into SIL commands or invokes SIL macro generation.",
+            "variants": [
+                {
+                    "id": "macsil_basic",
+                    "signature": "@MACSIL(input_file[, output_file])",
+                    "snippet": "@MACSIL(${1:source.sql},${2:out.sil})",
+                    "params": [
+                        {"name": "input_file", "required": true, "description": "Source query or macro file."},
+                        {"name": "output_file", "required": false, "description": "Optional target .sil output path."}
+                    ],
+                    "returns": "Generated SIL result."
+                }
+            ],
+            "examples": [
+                {"code": "@MACSIL(export.sqi, out.sil);", "description": "Generate out.sil via SIL macro engine."}
+            ],
+            "notes": [],
+            "see_also": ["@IMPORT_SIL", "@UPDATE_BATCH", "@DEPLOY"]
+        },
+        {
+            "name": "@IMPORT_SIL",
+            "aliases": ["@import_sil"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Import a SIL batch file directly into the SMS database.",
+            "description": "Ingests a `.sil` file using `@CREATE(...)` / `@UPDATE(...)` blocks.",
+            "variants": [
+                {
+                    "id": "import_sil_basic",
+                    "signature": "@IMPORT_SIL(sil_file)",
+                    "snippet": "@IMPORT_SIL(${1:file.sil})",
+                    "params": [
+                        {"name": "sil_file", "required": true, "description": "Path to .sil file to import."}
+                    ],
+                    "returns": "Import execution status."
+                }
+            ],
+            "examples": [
+                {"code": "@IMPORT_SIL(Office\\DBT\\items.sil);", "description": "Import SIL file into SMS."}
+            ],
+            "notes": [],
+            "see_also": ["@MACSIL", "@UPDATE_BATCH", "@DEPLOY"]
+        },
+        {
+            "name": "@UPDATE_BATCH",
+            "aliases": ["@update_batch"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Apply or commit pending SMS batch updates to live tables.",
+            "description": "Triggers processing of a staged batch table (`HEADER_BAT` / batch ID).",
+            "variants": [
+                {
+                    "id": "update_batch_basic",
+                    "signature": "@UPDATE_BATCH([batch_id])",
+                    "snippet": "@UPDATE_BATCH(${1:F902})",
+                    "params": [
+                        {"name": "batch_id", "required": false, "description": "Optional batch number or pool parameter."}
+                    ],
+                    "returns": "Batch commit status."
+                }
+            ],
+            "examples": [
+                {"code": "@UPDATE_BATCH(@WIZGET(F902));", "description": "Apply staged batch F902."}
+            ],
+            "notes": [],
+            "see_also": ["@IMPORT_SIL", "@dbGen"]
+        },
+        {
+            "name": "@DEPLOY",
+            "aliases": ["@AUTO_DEPLOY", "@SIL_DEPLOY", "@BATCH_DEPLOY", "@deploy"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Deploy generated SIL, batch, or configuration files to POS terminals.",
+            "description": "Distributes SIL/batch payloads via `@DEPLOY`, `@AUTO_DEPLOY`, `@SIL_DEPLOY`, or `@BATCH_DEPLOY`.",
+            "variants": [
+                {
+                    "id": "deploy_basic",
+                    "signature": "@DEPLOY(target_or_file)",
+                    "snippet": "@DEPLOY(${1:target})",
+                    "params": [
+                        {"name": "target_or_file", "required": true, "description": "Target terminal group or payload file."}
+                    ],
+                    "returns": "Deployment queue status."
+                }
+            ],
+            "examples": [
+                {"code": "@SIL_DEPLOY(@WIZGET(BATCH));", "description": "Deploy SIL batch to store lanes."}
+            ],
+            "notes": [],
+            "see_also": ["@IMPORT_SIL", "@UPDATE_BATCH", "@STORE", "@TER"]
+        },
+        {
+            "name": "@tools",
+            "aliases": ["@TOOLS"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Invoke an SMS internal helper tool routine.",
+            "description": "Calls built-in SMS utility actions such as file operations, string helpers, or environment queries.",
+            "variants": [
+                {
+                    "id": "tools_basic",
+                    "signature": "@tools(action[, args])",
+                    "snippet": "@tools(${1:action},${2:args})",
+                    "params": [
+                        {"name": "action", "required": true, "description": "Tool action name."},
+                        {"name": "args", "required": false, "description": "Optional arguments for the action."}
+                    ],
+                    "returns": "Tool action output."
+                }
+            ],
+            "examples": [
+                {"code": "@tools(GETENV,COMPUTERNAME)", "description": "Read environment variable via @tools."}
+            ],
+            "notes": [],
+            "see_also": ["@macShort", "@winWait"]
+        },
+        {
+            "name": "@macShort",
+            "aliases": ["@MACSHORT"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Expand or reference a short macro alias defined in SMS configuration.",
+            "description": "Substitutes a registered short macro definition.",
+            "variants": [
+                {
+                    "id": "macshort_basic",
+                    "signature": "@macShort(name)",
+                    "snippet": "@macShort(${1:name})",
+                    "params": [
+                        {"name": "name", "required": true, "description": "Short macro identifier."}
+                    ],
+                    "returns": "Expanded macro string."
+                }
+            ],
+            "examples": [
+                {"code": "@macShort(HDR)", "description": "Insert HDR short macro."}
+            ],
+            "notes": [],
+            "see_also": ["@tools", "@MACSIL"]
+        },
+        {
+            "name": "@winWait",
+            "aliases": ["@WINWAIT"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Pause execution or wait for a synchronous sub-process window/task.",
+            "description": "Waits until an invoked external process or UI window finishes before continuing.",
+            "variants": [
+                {
+                    "id": "winwait_basic",
+                    "signature": "@winWait([timeout_ms])",
+                    "snippet": "@winWait(${1:5000})",
+                    "params": [
+                        {"name": "timeout_ms", "required": false, "description": "Optional timeout in milliseconds."}
+                    ],
+                    "returns": "Nothing."
+                }
+            ],
+            "examples": [
+                {"code": "@winWait(3000);", "description": "Wait up to 3 seconds."}
+            ],
+            "notes": [],
+            "see_also": ["@EXEC", "@WINMAIL"]
+        },
+        {
+            "name": "@WINMAIL",
+            "aliases": ["@winmail"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "Send an email notification from an SMS script.",
+            "description": "Dispatches an SMTP/Windows mail message using configured sender, recipient, subject, and body parameters.",
+            "variants": [
+                {
+                    "id": "winmail_basic",
+                    "signature": "@WINMAIL([params])",
+                    "snippet": "@WINMAIL(${1:recipient})",
+                    "params": [
+                        {"name": "params", "required": false, "description": "Recipient address or wizard SMTP parameters (SMTPSUBJECT, etc.)."}
+                    ],
+                    "returns": "Send status."
+                }
+            ],
+            "examples": [
+                {"code": "©WIZRPL(SMTPSUBJECT=Store Notice); @WINMAIL;", "description": "Send customer email."}
+            ],
+            "notes": [],
+            "see_also": ["@wizrpl", "@EXEC"]
+        },
+        {
+            "name": "@STORE",
+            "aliases": ["@store"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "System token resolving to the current SMS store number.",
+            "description": "Substitutes the active store identifier configured for the running SMS station.",
+            "variants": [
+                {
+                    "id": "store_basic",
+                    "signature": "@STORE",
+                    "snippet": "@STORE",
+                    "params": [],
+                    "returns": "Active store number string."
+                }
+            ],
+            "examples": [
+                {"code": "CHANGED CUSTOMER RECORDS FROM @STORE@TER", "description": "Label batch origin with store and terminal."}
+            ],
+            "notes": [],
+            "see_also": ["@TER", "@DEPLOY"]
+        },
+        {
+            "name": "@TER",
+            "aliases": ["@ter"],
+            "family": "SYS",
+            "status": "approved",
+            "summary": "System token resolving to the current SMS terminal / lane identifier.",
+            "description": "Substitutes the active terminal identifier configured for the running SMS session.",
+            "variants": [
+                {
+                    "id": "ter_basic",
+                    "signature": "@TER",
+                    "snippet": "@TER",
+                    "params": [],
+                    "returns": "Active terminal identifier string."
+                }
+            ],
+            "examples": [
+                {"code": "CHANGED CUSTOMER RECORDS FROM @STORE@TER", "description": "Include terminal ID in description."}
+            ],
+            "notes": [],
+            "see_also": ["@STORE", "@DEPLOY"]
+        }
+    ],
+    "tables": {
+        "date_formats": {
+            "S": "SQL (MM/DD/YYYY)",
+            "J": "Julian (YYYYDDD)",
+            "I": "International (YYYYMMDD)",
+            "D": "Day only (DD)",
+            "M": "Month only (MM)",
+            "Y": "Year only (YYYY)",
+            "W": "Windows international setting",
+            "6": "Compress date (YYMMDD)",
+            "5": "Compress date short year (YMMDD)",
+            "3": "Compress month (YMM)",
+            "A": "American format (MMDDYYYY)",
+            "F": "French format (DDMMYYYY)",
+            "2": "Two digit year (YY)",
+            "X": "XML (YYYY-MM-DD)",
+            "P": "POS format (MMDDYYYY in English, DDMMYYYY in French)",
+            "L": "Long date format"
+        },
+        "date_periods": {
+            "D": "Day",
+            "W": "Week",
+            "M": "Month",
+            "Y": "Year",
+            "C": "Century",
+            "S": "Current system date (not soft date)"
+        },
+        "date_boundaries": {
+            "D": "Start",
+            "F": "Finish"
+        },
+        "date_units": {
+            "D": "Days",
+            "W": "Weeks",
+            "M": "Months",
+            "Y": "Years"
+        },
+        "wizdetail_periods": {
+            "D": "Day",
+            "W": "Week",
+            "M": "Month",
+            "Y": "Year",
+            "P": "Period",
+            "F": "Fiscal"
+        },
+        "fmt_codes": {
+            "CMP": "Conditional comparison: @FMT(CMP,'condition','true','false')",
+            "POS": "Find 1-based position (or match in ';'-delimited list): @FMT(POS,find,search_in)",
+            "CHR": "Return ASCII character for code (e.g. 65='A', 27=Escape/stop script)",
+            "NUL": "Display nothing if numerical data is NUL",
+            "NUS": "Display nothing if string data is NUL",
+            "NUD": "Display nothing if date data is NUL",
+            "FLG": "Display \"checked\" if flag=1 (for HTML form checkbox)",
+            "RND": "Reformat a random weight UPC",
+            "I2OF5": "Reformat a code to print Interleaved 2 of 5 barcode",
+            "UPCA": "Reformat a code to print a UPC-A barcode",
+            "UPC": "Normalize a UPC code",
+            "UPPER": "Return the uppercase value of a string",
+            "TRIM": "Remove leading and trailing spaces of a string",
+            "TRIMZERO": "Remove leading zeros of a number",
+            "Z#": "Strip leading zeros / format numeric identifier",
+            "LEN": "Return the length of a string",
+            "MOD10": "Return the modulus-10 check digit of a string",
+            "LTR": "Return a number in English literal format",
+            "LTRFR": "Return a number in French literal format",
+            "2QUOT": "Protect quotes by doubling them ('' )",
+            "QUOT2": "Unprotect doubled quotes back to single quote (')",
+            "2HTML": "Protect/escape string for HTML",
+            "HTML2": "Unprotect/unescape string from HTML",
+            "2URL": "Protect/encode string for URL",
+            "URL2": "Unprotect/decode string from URL",
+            "2JS": "Protect/escape string for JavaScript",
+            "JS2": "Unprotect/unescape string from JavaScript",
+            "2SPACE": "Replace space with underscore (_) (V2.2.0+)",
+            "SPACE2": "Replace underscore (_) with space (V2.2.0+)",
+            "SCAPE2": "Replace underscore (_) with space (legacy doc alias for SPACE2, V2.2.0+)"
+        },
+        "fmt_patterns": {
+            "D<a><b><c>": "Convert non-SQL date from source format D<a><b><c> to SQL date",
+            "$<w>:<d>": "Display as currency amount using Windows setting, space-padded to <w> chars with <d> decimals (e.g. $10:2)",
+            "#<w>:<d>": "Display as quantity, space-padded to <w> chars with <d> decimals (e.g. #10:2)",
+            "%<w>:<d>": "Display as percentage, space-padded to <w> chars with <d> decimals (e.g. %10:2)",
+            "!<c>:<w>:<d>": "Display as quantity padded with char <c> to <w> chars with <d> decimals (e.g. !*:10:0)",
+            "L<n>": "Take first <n> characters from the left (e.g. L20, L2)",
+            "R<n>": "Take last <n> characters from the right (e.g. R10, R8, R2)",
+            "C<n>": "Center string in <n> characters (e.g. C20)",
+            "S<start>:<len>": "Substring starting at <start> (1-based) for <len> characters (e.g. S2:6)",
+            "M<1..4>:<len>": "Word-wrap multiline label (line 1..4, max length <len>, e.g. M1:20)",
+            "L<1..4>:<len>": "Left-justified word-wrap multiline label (line 1..4, max length <len>, e.g. L1:20)",
+            "R<1..4>:<len>": "Right-justified word-wrap multiline label (line 1..4, max length <len>, e.g. R1:20)",
+            "C<1..4>:<len>": "Center-justified word-wrap multiline label (line 1..4, max length <len>, e.g. C1:20)"
+        }
+    }
+}

@@ -1,0 +1,30 @@
+[
+    // =========================================================================
+    // Rapscallion SMSScript: Key Chords (Prefix: Ctrl+Alt+S)
+    // =========================================================================
+
+    {
+        "keys": ["ctrl+alt+s", "d"],
+        "command": "sms_show_docs"
+    },
+    {
+        "keys": ["ctrl+alt+s", "t"],
+        "command": "sms_toggle_view"
+    },
+    {
+        "keys": ["ctrl+alt+s", "p"],
+        "command": "sms_cycle_macro_prefix"
+    },
+    {
+        "keys": ["ctrl+alt+s", "e"],
+        "command": "sms_test_expression"
+    },
+    {
+        "keys": ["ctrl+alt+s", "g"],
+        "command": "sms_goto_wizard_var_definition"
+    },
+    {
+        "keys": ["ctrl+alt+s", "l"],
+        "command": "sms_lint_buffer"
+    }
+]

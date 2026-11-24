@@ -3,12 +3,19 @@ name: Build and Release Sublime Text Packages
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
 
 jobs:
   build:
-    name: Package Sublime Text Tools
+    name: Validate, Test & Package Sublime Text Tools
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -22,24 +29,17 @@ jobs:
         with:
           python-version: '3.8'
 
-      - name: Validate Python Syntax
-        run: |
-          find . -name "*.py" -not -path "./.git/*" -exec python -m py_compile {} +
-
-      - name: Run Unit Tests
-        run: |
-          python -m unittest discover -s RapscallionEWicParser/tests -v
-          python -m unittest discover -s RapscallionSILTools/tests -v
-          python -m unittest discover -s RapscallionMarkdown/tests -v
+      - name: Run Suite Validator & All 10 Test Suites
+        run: python tools/validate_suite.py
 
       - name: Build .sublime-package Archives
         run: |
           mkdir -p dist
-          for pkg in RapscallionBookmarks RapscallionEWicParser RapscallionMarkdown RapscallionNotes RapscallionSILTools RapscallionSyntax RapscallionTools RapscallionZip; do
+          for pkg in RapscallionBookmarks RapscallionEWicParser RapscallionMarkdown RapscallionNotes RapscallionProjects RapscallionSILTools RapscallionSMSScript RapscallionSyntax RapscallionTools RapscallionZip; do
             if [ -d "$pkg" ]; then
               echo "Packaging $pkg..."
               cd "$pkg"
-              zip -r "../dist/${pkg}.sublime-package" . -x "*.pyc" -x "__pycache__/*" -x "*.git*"
+              zip -r "../dist/${pkg}.sublime-package" . -x "*.pyc" -x "__pycache__/*" -x "*.git*" -x "tests/*" -x "*/tests/*"
               cd ..
             fi
           done

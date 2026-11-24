@@ -32,9 +32,8 @@ USDA_CATEGORY_MAP: Dict[str, Tuple[str, str, bool]] = {
     "54": ("Infant Cereal", "OZ", False),
 }
 
-# Subcategory override lookup: (cat, subcat) -> (Description, UOM, is_currency)
+# Nevada / Southwest Subcategory Overrides: (cat, subcat) -> (Description, UOM, is_currency)
 USDA_SUBCAT_OVERRIDES: Dict[Tuple[str, str], Tuple[str, str, bool]] = {
-    # Nevada / Southwest State Variations
     ("19", "000"): ("Fruits & Veg CVV", "$$$", True),
     ("19", "001"): ("Fruits & Veg CVV", "$$$", True),
     ("50", "000"): ("Yogurt", "OZ", False),
@@ -48,19 +47,19 @@ USDA_SUBCAT_OVERRIDES: Dict[Tuple[str, str], Tuple[str, str, bool]] = {
 
 
 def resolve_category(cat: str, subcat: str = "000", is_nv_schema: bool = False) -> Dict[str, Any]:
-    """Resolve category and subcategory info using USDA standards or regional overrides."""
+    """Resolve category and subcategory info using USDA standards or NV/NZ regional overrides."""
     cat_padded = str(cat).zfill(2)
     subcat_padded = str(subcat).zfill(3)
 
-    # Check regional overrides if flagged or present
-    if (cat_padded, subcat_padded) in USDA_SUBCAT_OVERRIDES:
+    # Regional overrides apply strictly to Nevada / NZ schemas
+    if is_nv_schema and (cat_padded, subcat_padded) in USDA_SUBCAT_OVERRIDES:
         desc, uom, is_curr = USDA_SUBCAT_OVERRIDES[(cat_padded, subcat_padded)]
         return {
             "cat": cat_padded,
             "subcat": subcat_padded,
             "description": desc,
             "uom": uom,
-            "is_currency": is_curr
+            "is_currency": is_curr,
         }
 
     # Standard USDA fallback
@@ -71,7 +70,7 @@ def resolve_category(cat: str, subcat: str = "000", is_nv_schema: bool = False) 
             "subcat": subcat_padded,
             "description": desc,
             "uom": uom,
-            "is_currency": is_curr
+            "is_currency": is_curr,
         }
 
     # Generic fallback for unknown category
@@ -80,13 +79,14 @@ def resolve_category(cat: str, subcat: str = "000", is_nv_schema: bool = False) 
         "subcat": subcat_padded,
         "description": f"Category {cat_padded}",
         "uom": "EA",
-        "is_currency": False
+        "is_currency": False,
     }
 
 
 def format_balance(amount: float, is_currency: bool = False, uom: str = "") -> str:
     """Format numeric balance as currency or unit quantity."""
     if is_currency or uom == "$$$":
+        if amount < 0:
+            return f"-${abs(amount):,.2f}"
         return f"${amount:,.2f}"
     return f"{amount:,.2f}"
-

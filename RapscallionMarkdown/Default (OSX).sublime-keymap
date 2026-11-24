@@ -1,0 +1,65 @@
+[
+    // =========================================================================
+    // Rapscallion Markdown: Key Chords (Prefix: Super+Alt+M)
+    // =========================================================================
+
+    {
+        "keys": ["super+alt+m", "p"],
+        "command": "rapscallion_markdown_toggle_preview"
+    },
+    {
+        "keys": ["super+alt+m", "b"],
+        "command": "rapscallion_markdown_browser_preview"
+    },
+    {
+        "keys": ["super+alt+m", "x"],
+        "command": "rapscallion_markdown_stop_browser_server"
+    },
+    {
+        "keys": ["super+alt+m", "h"],
+        "command": "rapscallion_markdown_jump_heading"
+    },
+    {
+        "keys": ["super+alt+m", "e"],
+        "command": "rapscallion_markdown_export_html"
+    },
+    {
+        "keys": ["super+alt+m", "t"],
+        "command": "rapscallion_markdown_toggle_task",
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["super+alt+m", "1"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "bold" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["super+alt+m", "2"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "italic" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["super+alt+m", "3"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "code" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["super+alt+m", "4"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "strike" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    }
+]

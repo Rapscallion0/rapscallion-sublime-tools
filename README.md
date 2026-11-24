@@ -8,22 +8,24 @@ A modular, high-performance productivity suite designed for Sublime Text 4 power
 
 | Package | Purpose | Primary Shortcuts & Key Chords |
 |---|---|---|
-| **[RapscallionTools](RapscallionTools/)** | Core environment utilities: hex character decoder, status bar path/git branch display, external media opener, folder session manager, and next/previous file cycling. | `Ctrl + Alt + U` *(Utilities chord)*<br>`Ctrl + Alt + H` *(Hex chord)*<br>`Shift + F5` / `Alt + H` |
-| **[RapscallionBookmarks](RapscallionBookmarks/)** | Visual bookmark manager featuring a floating Quick Panel with live scrolling preview and a dedicated bottom dock output panel. | `Ctrl + Alt + B` *(Bookmarks chord)*<br>`Alt + B` / `F2` / `Ctrl + F2` |
-| **[RapscallionNotes](RapscallionNotes/)** | Instant project scratchpad and Markdown notes editor with custom template engine. | `Ctrl + Alt + N` *(Notes chord)* |
-| **[RapscallionSILTools](RapscallionSILTools/)** | In-memory SQLite query engine and synchronized 10-column rainbow syntax highlighter for SIL database dumps and CSV logs. | `Ctrl + Alt + S` *(SIL chord)*<br>`Alt + Q` / `Alt + F` / `Alt + G` |
-| **[RapscallionEWicParser](RapscallionEWicParser/)** | Buypass/FIS, RBSLynk ISO, & WinEPS E-WIC POS log decoder, multi-state TLV unpacker, APL catalog cross-referencing, and transaction reconciliation. | `Ctrl + Alt + W` *(eWIC chord)* |
-| **[RapscallionMarkdown](RapscallionMarkdown/)** | Zero-dependency live Markdown viewer & editor with theme-aware `minihtml` side panel, localhost SSE browser preview, clickable task checkboxes, and cursor-line highlighting. | `Ctrl + Alt + M` *(Markdown chord)* |
-| **[RapscallionZip](RapscallionZip/)** | Safe, read-only ZIP, JAR, WAR, and NUPKG archive inspector with virtual file navigation. | `Ctrl + Alt + Z` *(Zip chord)* |
-| **[RapscallionSyntax](RapscallionSyntax/)** | Specialized syntax definitions and color schemes, including custom SL4 log highlighting. | Auto-assigned |
+| **[RapscallionTools](RapscallionTools/)** | Core environment utilities: single-pass hex decoder, status bar telemetry, external media routing, cached folder sessions, timestamps, XML tag jump, and first-match jump. | `Ctrl + Alt + U` *(Utilities chord)*<br>`Ctrl + Alt + H` *(Hex chord)*<br>`Shift + F5` / `Alt + M` *(XML)* |
+| **[RapscallionBookmarks](RapscallionBookmarks/)** | Visual bookmark manager with Quick Panel live preview, theme-aware HTML Side Panel, category filters, UUID drift tracking, bottom dock panel, and Markdown export. | `Ctrl + Alt + B` *(Bookmarks chord)*<br>`Alt + B` / `F2` / `Ctrl + F2` |
+| **[RapscallionNotes](RapscallionNotes/)** | Instant project scratchpad & Markdown notes manager with full per-path Rule CRUD, timestamped Quick Append, workspace Note Browser, and interactive template editor. | `Ctrl + Alt + N` *(Notes chord)* |
+| **[RapscallionProjects](RapscallionProjects/)** | Automated Local (`.sublime/project/`) & Global project manager with Whitelist/Blacklist rules, multi-folder workspaces, Single-File & Loose Files routing, File-Set projects, scope migration, and HTML Side Panel. | `Ctrl + Alt + P` *(Projects chord)* |
+| **[RapscallionSILTools](RapscallionSILTools/)** | In-memory SQLite query engine, synchronized 10-column rainbow syntax, hover actions, table profiler, and column aligner for SIL database dumps and CSV logs. | `Ctrl + Alt + I` *(SIL chord)*<br>`Alt + Q` / `Alt + F` / `Alt + G` |
+| **[RapscallionEWicParser](RapscallionEWicParser/)** | Buypass/FIS, RBSLynk ISO, Worldpay ISO, & WinEPS E-WIC POS log decoder (V3 `.sls` & V4 `.sl4`), TLV unpacker, APL lookup, live log hover, and CSV/JSON/HTML reconciliation. | `Ctrl + Alt + W` *(eWIC chord)* |
+| **[RapscallionSMSScript](RapscallionSMSScript/)** | SMS Script authoring IntelliSense: `@`/`®`/`©`/`Ž` macro completions, live evaluated `@D...` date & `@FMT` hover popups, wizard var Go-to-Definition, static linter, and doc generator. | `Ctrl + Alt + S` *(SMS Script chord)* |
+| **[RapscallionMarkdown](RapscallionMarkdown/)** | Zero-dependency live Markdown viewer & editor with theme-aware `minihtml` side panel, decoupled cursor-sync SSE browser preview, TOC sidebar, inline formatting shortcuts, and HTML export. | `Ctrl + Alt + M` *(Markdown chord)* |
+| **[RapscallionZip](RapscallionZip/)** | Safe, read-only archive inspector (`.zip`, `.jar`, `.war`, `.nupkg`, `.whl`, `.epub`, `.apk`, `.sublime-package`) with detached scratch views, Zip-Slip/Zip-Bomb guards, and keyboard tree navigation. | `Ctrl + Alt + Z` *(Zip chord)* |
+| **[RapscallionSyntax](RapscallionSyntax/)** | Domain syntax definitions and color schemes (`SL4` logs and `LOC` SQL/SMS macros with opt-in `.sql` path/directive detection and comment toggling). | Auto-assigned |
 
 ---
 
 ## Key Features Across the Suite
 
-* **Zero External Dependencies:** Built strictly using Sublime Text 4's native Python 3.8 standard library and direct direct ST4 APIs (`sublime`, `sublime_plugin`).
-* **Non-Blocking Concurrency:** Ingestion, file parsing, and archive extraction run on background worker threads (`threading.Thread`) with animated status bar spinners to guarantee smooth UI responsiveness.
-* **Unified Preferences Integration:** All 6 packages register cleanly under **Preferences > Package Settings > Rapscallion Tools** with standardized command palettes and JSON schemas.
+* **Zero External Dependencies:** Built strictly using Sublime Text 4's native Python 3.8 standard library and direct ST4 APIs (`sublime`, `sublime_plugin`).
+* **Non-Blocking Concurrency:** File ingestion, log parsing, folder scanning, HTTP preview serving, and archive extraction run on background daemon threads (`threading.Thread`) with UI updates marshalled via `sublime.set_timeout`.
+* **Unified Preferences Integration:** All 10 packages register cleanly under **Preferences > Package Settings > Rapscallion Tools** with standardized `Raps: <Tool> - ...` Command Palette captions and JSONC schemas.
 * **Live Sync via Directory Junctions:** Managed as a single monorepo in this repository, linked directly into Sublime Text's `Packages` directory via Windows directory junctions for seamless version control and instant testing.
 
 ---
@@ -35,18 +37,22 @@ rapscallion-sublime-tools/
 ├── .agents/
 │   └── rules.md                  # Target runtime constraints and ST4 API conventions
 ├── .github/
-│   └── workflows/package.yml     # Automated package builder & release CI
-├── RapscallionBookmarks/          # Bookmarks engine (Quick Panel, Output Panel, Gutters)
-├── RapscallionEWicParser/          # E-WIC POS log parser, TLV unpacker & reconciliation engine
-├── RapscallionMarkdown/            # Live Markdown side-panel & SSE browser previewer
-├── RapscallionNotes/              # Project notes manager & template editor
-├── RapscallionSILTools/           # SIL SQLite query engine & rainbow syntax
-├── RapscallionSyntax/             # SL4 log syntax and color schemes
-├── RapscallionTools/              # Core status bar, media, session, navigation tools
-├── RapscallionZip/                # Archive viewer and virtual tree extractor
-├── .gitignore                     # Git ignore rules for caches and pycache
-├── install.ps1                    # Interactive & CLI PowerShell package installer
-└── README.md                      # Suite documentation
+│   └── workflows/package.yml     # Automated suite validator & .sublime-package release CI
+├── RapscallionBookmarks/         # Bookmarks engine (Quick Panel, Side HTML Sheet, Dock Panel, Gutters)
+├── RapscallionEWicParser/        # E-WIC V3/V4 POS log parser, TLV unpacker & reconciliation engine
+├── RapscallionMarkdown/          # Live Markdown side-panel & SSE browser previewer
+├── RapscallionNotes/             # Project notes manager, rule CRUD & template editor
+├── RapscallionProjects/          # Automated Local & Global project lifecycle manager
+├── RapscallionSILTools/          # SIL SQLite query engine, hover actions & rainbow syntax
+├── RapscallionSMSScript/         # SMS Script IntelliSense, live @D evaluator, linter & doc generator
+├── RapscallionSyntax/            # SL4 log & LOC macro/SQL syntax definitions
+├── RapscallionTools/             # Core status bar, media routing, sessions, hex & navigation tools
+├── RapscallionZip/               # Archive viewer and virtual tree extractor
+├── docs/                         # Generated references & wiki documentation
+├── tools/                        # Standalone CLI utilities (decode_hex.py, render_doc.py, validate_suite.py)
+├── .gitignore                    # Git ignore rules for caches and pycache
+├── install.ps1                   # Interactive & CLI PowerShell package installer
+└── README.md                     # Suite documentation
 ```
 
 ---

@@ -8,6 +8,9 @@ import os
 import itertools
 import time
 import threading
+import html
+import json
+from collections import OrderedDict
 
 try:
     from .sil_field_hover import parse_row_at_point, parse_csv_column_at_point, get_header_fields, is_sil_or_csv_view, show_field_popup
@@ -21,13 +24,506 @@ except Exception:
 ACTIVE_COMPLETIONS = {
     "columns": [],
     "tables": [],
-    "table": "DATA"
+    "table": "DATA",
+    "column_types": {},
 }
 
 QUERY_HISTORY = []
-SCRATCHPAD_SESSIONS = {}
+SAVED_QUERIES = []
+_HISTORY_LOCK = threading.Lock()
+_HISTORY_LOADED = False
+SIL_DB_CACHE = OrderedDict()
+SCRATCHPAD_SESSIONS = SIL_DB_CACHE
+_CACHE_LOCK = threading.Lock()
 SCRATCHPAD_PHANTOMS = {}
 SCRATCHPAD_PANEL_NAME = "sil_sql_scratchpad"
+QUERY_BAR_PANEL_NAME = "sil_sql_query_bar"
+QUERY_BAR_PHANTOMS = {}
+QUERY_BAR_STATE = {}
+SIL_PROGRESS_PHANTOMS = {}
+SIL_PROGRESS_PANEL_NAME = "sil_progress"
+SIL_CACHE_STATUS_KEY = "sil_cache_status"
+SIL_SQL_SYNTAX = "Packages/RapscallionSILTools/SIL SQL.sublime-syntax"
+
+
+class SilIngestionCancelled(Exception):
+    """Raised cooperatively when the user cancels an active SIL/CSV ingestion."""
+    pass
+
+
+def _get_query_store_path():
+    try:
+        pkg_dir = sublime.packages_path()
+        if pkg_dir:
+            return os.path.join(pkg_dir, "User", "RapscallionSILTools_queries.json")
+    except Exception:
+        pass
+    return None
+
+
+def _ensure_query_store_loaded(force=False, store_path=None):
+    global _HISTORY_LOADED
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    if not settings.get("persist_query_history", True):
+        return
+
+    with _HISTORY_LOCK:
+        if _HISTORY_LOADED and not force:
+            return
+        path = store_path or _get_query_store_path()
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    raw_hist = data.get("history", [])
+                    if isinstance(raw_hist, list):
+                        max_hist = int(settings.get("query_history_max", 50) or 50)
+                        clean_hist = [str(q).strip() for q in raw_hist if str(q).strip()]
+                        QUERY_HISTORY[:] = clean_hist[:max_hist] if max_hist > 0 else clean_hist
+                    raw_saved = data.get("saved", [])
+                    if isinstance(raw_saved, list):
+                        clean_saved = [
+                            {"name": str(s.get("name", "")).strip(), "sql": str(s.get("sql", "")).strip()}
+                            for s in raw_saved
+                            if isinstance(s, dict) and s.get("name") and s.get("sql")
+                        ]
+                        SAVED_QUERIES[:] = clean_saved
+            except Exception as e:
+                print(f"[RapscallionSILTools] Failed to load query store: {e}")
+        _HISTORY_LOADED = True
+
+
+def _save_query_store(history_snapshot, saved_snapshot, store_path=None):
+    path = store_path or _get_query_store_path()
+    if not path:
+        return
+    with _HISTORY_LOCK:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            merged_saved = list(saved_snapshot)
+            merged_hist = list(history_snapshot)
+            payload = {
+                "history": merged_hist,
+                "saved": merged_saved,
+            }
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2)
+        except Exception as e:
+            print(f"[RapscallionSILTools] Failed to save query store: {e}")
+
+
+def save_named_query(name, sql, store_path=None):
+    """Saves or updates a named/starred query in SAVED_QUERIES and persists to disk."""
+    clean_name = (name or "").strip()
+    clean_sql = (sql or "").strip()
+    if not clean_name or not clean_sql:
+        return False
+    _ensure_query_store_loaded(store_path=store_path)
+    updated = False
+    for entry in SAVED_QUERIES:
+        if entry.get("name", "").lower() == clean_name.lower():
+            entry["name"] = clean_name
+            entry["sql"] = clean_sql
+            updated = True
+            break
+    if not updated:
+        SAVED_QUERIES.insert(0, {"name": clean_name, "sql": clean_sql})
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    if settings.get("persist_query_history", True):
+        _save_query_store(list(QUERY_HISTORY), list(SAVED_QUERIES), store_path=store_path)
+    return True
+
+
+def delete_named_query(name, store_path=None):
+    """Deletes a saved query by name from SAVED_QUERIES and persists to disk."""
+    clean_name = (name or "").strip().lower()
+    if not clean_name:
+        return False
+    _ensure_query_store_loaded(store_path=store_path)
+    before = len(SAVED_QUERIES)
+    SAVED_QUERIES[:] = [e for e in SAVED_QUERIES if e.get("name", "").lower() != clean_name]
+    if len(SAVED_QUERIES) == before:
+        return False
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    if settings.get("persist_query_history", True):
+        _save_query_store(list(QUERY_HISTORY), list(SAVED_QUERIES), store_path=store_path)
+    return True
+
+
+def plugin_loaded():
+    _ensure_query_store_loaded()
+
+
+def _assign_sil_sql_syntax(view):
+    """Assigns the SQLite-aware SIL SQL syntax, falling back to Sublime's built-in SQL syntax."""
+    try:
+        view.assign_syntax(SIL_SQL_SYNTAX)
+    except Exception:
+        try:
+            view.assign_syntax("Packages/SQL/SQL.sublime-syntax")
+        except Exception:
+            pass
+
+_MUTATING_SQL_RE = re.compile(
+    r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|VACUUM|ATTACH|DETACH)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_mutating_sql(sql):
+    """Return True if the SQL statement modifies schema or data."""
+    if not sql:
+        return False
+    return bool(_MUTATING_SQL_RE.match(sql))
+
+
+def _close_conn_safe(conn):
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _get_view_disk_sig(view):
+    """Return (mtime, size) if view is backed by an unmodified file on disk, else None."""
+    try:
+        file_name = view.file_name()
+        if file_name and not view.is_dirty() and os.path.isfile(file_name):
+            st = os.stat(file_name)
+            return (st.st_mtime, st.st_size)
+    except Exception:
+        pass
+    return None
+
+
+def _get_settings_sig(settings):
+    return (
+        settings.get("multi_table_behavior", "prompt"),
+        settings.get("type_inference_sample_size", 100),
+    )
+
+
+def _is_conn_alive(conn):
+    if conn is None:
+        return False
+    try:
+        conn.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
+
+
+def evict_view_session(view_id):
+    """Remove and close the cached SQLite session for `view_id`."""
+    with _CACHE_LOCK:
+        session = SIL_DB_CACHE.pop(view_id, None)
+    if session:
+        _close_conn_safe(session.get("conn"))
+
+
+def clear_all_sessions():
+    """Close and clear all cached SQLite sessions across all views."""
+    with _CACHE_LOCK:
+        sessions = list(SIL_DB_CACHE.values())
+        SIL_DB_CACHE.clear()
+    for session in sessions:
+        _close_conn_safe(session.get("conn"))
+
+    for st in list(QUERY_BAR_STATE.values()):
+        sess = st.get("session") if st else None
+        if sess and sess.get("ephemeral"):
+            _close_conn_safe(sess.get("conn"))
+    QUERY_BAR_STATE.clear()
+    QUERY_BAR_PHANTOMS.clear()
+    for pset in list(SIL_PROGRESS_PHANTOMS.values()):
+        try:
+            pset.update([])
+        except Exception:
+            pass
+    SIL_PROGRESS_PHANTOMS.clear()
+    try:
+        for w in sublime.windows():
+            for v in w.views():
+                if v.is_valid():
+                    v.erase_status(SIL_CACHE_STATUS_KEY)
+    except Exception:
+        pass
+
+
+def _format_compact_rows(count):
+    n = int(count or 0)
+    if n >= 1000000:
+        return f"{n / 1000000.0:.2f}M"
+    if n >= 1000:
+        return f"{n / 1000.0:.1f}k"
+    return f"{n:,}"
+
+
+def _format_progress_summary(session, elapsed_s=None):
+    if not isinstance(session, dict):
+        return ""
+    total_rows = int(session.get("total_rows") or 0)
+    tables = session.get("tables") or {}
+    tcount = len(tables)
+    tbl_part = f" ({tcount} tables)" if tcount > 1 else ""
+    time_part = f" in {elapsed_s:.1f}s" if elapsed_s is not None else ""
+    return f"{total_rows:,} rows{tbl_part}{time_part}"
+
+
+def update_cache_status_indicator(view, settings=None):
+    """Update or clear the persistent `sil_cache_status` badge on `view`."""
+    try:
+        if not view or not view.is_valid():
+            return
+        if settings is None:
+            settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        if not settings.get("status_bar_cache_indicator", True):
+            view.erase_status(SIL_CACHE_STATUS_KEY)
+            return
+        session = get_cached_session(view, settings)
+        if not session:
+            view.erase_status(SIL_CACHE_STATUS_KEY)
+            return
+        total_rows = int(session.get("total_rows") or 0)
+        tables = session.get("tables") or {}
+        tcount = len(tables)
+        compact = _format_compact_rows(total_rows)
+        badge = f"SIL Ready: {compact} rows" if total_rows > 0 else "SIL Ready"
+        if tcount > 1:
+            badge += f" · {tcount} tables"
+        view.set_status(SIL_CACHE_STATUS_KEY, badge)
+    except Exception:
+        pass
+
+
+class _CountingTextStream:
+    """Line-iterable wrapper tracking characters read without using stream.tell()."""
+
+    def __init__(self, stream, total_size=0):
+        self._stream = stream
+        self.total_size = int(total_size or 0)
+        self.chars_read = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = next(self._stream)
+        self.chars_read += len(line)
+        return line
+
+    def progress_pct(self):
+        if self.total_size <= 0:
+            return None
+        return min(99, int((self.chars_read * 100) / self.total_size))
+
+
+def plugin_unloaded():
+    """Ensure all in-memory SQLite connections are closed on plugin reload or exit."""
+    clear_all_sessions()
+
+
+def _enforce_lru_limit(max_views, exclude_id=None):
+    """Evict least-recently-used cached sessions when cache size exceeds `max_views`."""
+    if not max_views or max_views <= 0:
+        return
+    to_close = []
+    with _CACHE_LOCK:
+        while len(SIL_DB_CACHE) > max_views:
+            evicted_key = None
+            for k, sess in SIL_DB_CACHE.items():
+                if k == exclude_id:
+                    continue
+                ev = sess.get("ready_event")
+                if ev and not ev.is_set():
+                    continue
+                evicted_key = k
+                break
+            if evicted_key is None:
+                break
+            old_sess = SIL_DB_CACHE.pop(evicted_key, None)
+            if old_sess and old_sess.get("conn"):
+                to_close.append(old_sess["conn"])
+    for c in to_close:
+        _close_conn_safe(c)
+
+
+def get_cached_session(view, settings):
+    """
+    If `view` has an up-to-date, ready SQLite session in cache, mark it MRU and return it.
+    Otherwise return None.
+    """
+    if not view or not view.is_valid():
+        return None
+    if not settings.get("cache_sqlite_ingestion", True):
+        return None
+
+    vid = view.id()
+    cc = view.change_count()
+    disk_sig = _get_view_disk_sig(view)
+    settings_sig = _get_settings_sig(settings)
+
+    with _CACHE_LOCK:
+        session = SIL_DB_CACHE.get(vid)
+        if not session:
+            return None
+        ready_ev = session.get("ready_event")
+        if ready_ev and not ready_ev.is_set():
+            return None
+        if (
+            session.get("change_count") != cc
+            or session.get("disk_sig") != disk_sig
+            or session.get("settings_sig") != settings_sig
+            or not session.get("tables")
+            or not _is_conn_alive(session.get("conn"))
+        ):
+            return None
+        SIL_DB_CACHE.move_to_end(vid)
+        return session
+
+
+def release_session(session):
+    """Close session connection ONLY if the session was marked ephemeral (caching disabled)."""
+    if session and session.get("ephemeral"):
+        _close_conn_safe(session.get("conn"))
+
+
+def acquire_or_ingest_session(view, settings, progress=None):
+    """
+    Return `(session, was_cached)` for `view`.
+    - When `cache_sqlite_ingestion` is enabled (default), reuses the cached in-memory SQLite
+      connection if `change_count`, `disk_sig`, and `settings_sig` match, or waits if another
+      thread is already ingesting `view`, or ingests once and stores in `SIL_DB_CACHE`.
+    - When `cache_sqlite_ingestion` is disabled, ingests into an ephemeral session.
+    """
+    if not view or not view.is_valid():
+        return None, False
+
+    cache_enabled = bool(settings.get("cache_sqlite_ingestion", True))
+    max_views = int(settings.get("cache_max_views", 5) or 0)
+
+    if not cache_enabled:
+        stats = {"rows": 0}
+        conn, parsed_tables, is_sil = ingest_view_data(view, settings, progress, stats=stats)
+        if not parsed_tables:
+            _close_conn_safe(conn)
+            return None, False
+        ready_ev = threading.Event()
+        ready_ev.set()
+        return {
+            "conn": conn,
+            "tables": parsed_tables,
+            "table_name": list(parsed_tables.keys())[0],
+            "is_sil": is_sil,
+            "total_rows": stats["rows"],
+            "source_view": view,
+            "change_count": view.change_count(),
+            "disk_sig": _get_view_disk_sig(view),
+            "settings_sig": _get_settings_sig(settings),
+            "ready_event": ready_ev,
+            "query_lock": threading.Lock(),
+            "error": None,
+            "ephemeral": True,
+        }, False
+
+    vid = view.id()
+    cc = view.change_count()
+    disk_sig = _get_view_disk_sig(view)
+    settings_sig = _get_settings_sig(settings)
+
+    wait_event = None
+    old_conn_to_close = None
+
+    with _CACHE_LOCK:
+        existing = SIL_DB_CACHE.get(vid)
+        if existing:
+            same_state = (
+                existing.get("change_count") == cc
+                and existing.get("disk_sig") == disk_sig
+                and existing.get("settings_sig") == settings_sig
+            )
+            ev = existing.get("ready_event")
+            if same_state and ev and not ev.is_set():
+                wait_event = ev
+            elif same_state and existing.get("tables") and _is_conn_alive(existing.get("conn")):
+                SIL_DB_CACHE.move_to_end(vid)
+                return existing, True
+            else:
+                old_conn_to_close = existing.get("conn")
+                SIL_DB_CACHE.pop(vid, None)
+
+        if wait_event is None:
+            ready_event = threading.Event()
+            session = {
+                "conn": None,
+                "tables": None,
+                "table_name": None,
+                "is_sil": None,
+                "total_rows": 0,
+                "source_view": view,
+                "change_count": cc,
+                "disk_sig": disk_sig,
+                "settings_sig": settings_sig,
+                "ready_event": ready_event,
+                "query_lock": threading.Lock(),
+                "error": None,
+                "ephemeral": False,
+            }
+            SIL_DB_CACHE[vid] = session
+            SIL_DB_CACHE.move_to_end(vid)
+
+    if old_conn_to_close is not None:
+        _close_conn_safe(old_conn_to_close)
+
+    if wait_event is not None:
+        wait_event.wait()
+        with _CACHE_LOCK:
+            finished = SIL_DB_CACHE.get(vid)
+            if finished and finished.get("tables") and _is_conn_alive(finished.get("conn")):
+                SIL_DB_CACHE.move_to_end(vid)
+                return finished, True
+        return None, False
+
+    _enforce_lru_limit(max_views, exclude_id=vid)
+
+    conn = None
+    try:
+        stats = {"rows": 0}
+        conn, parsed_tables, is_sil = ingest_view_data(view, settings, progress, stats=stats)
+        if not parsed_tables:
+            _close_conn_safe(conn)
+            session["error"] = "No valid tables or rows parsed."
+            with _CACHE_LOCK:
+                if SIL_DB_CACHE.get(vid) is session:
+                    SIL_DB_CACHE.pop(vid, None)
+            return None, False
+
+        session["conn"] = conn
+        session["tables"] = parsed_tables
+        session["table_name"] = list(parsed_tables.keys())[0]
+        session["is_sil"] = is_sil
+        session["total_rows"] = stats["rows"]
+        _populate_session_column_types(session)
+        sublime.set_timeout(lambda: update_cache_status_indicator(view, settings), 0)
+        return session, False
+    except SilIngestionCancelled:
+        _close_conn_safe(conn)
+        session["error"] = "Ingestion cancelled."
+        with _CACHE_LOCK:
+            if SIL_DB_CACHE.get(vid) is session:
+                SIL_DB_CACHE.pop(vid, None)
+        raise
+    except Exception as exc:
+        _close_conn_safe(conn)
+        session["error"] = str(exc)
+        with _CACHE_LOCK:
+            if SIL_DB_CACHE.get(vid) is session:
+                SIL_DB_CACHE.pop(vid, None)
+        raise
+    finally:
+        session["ready_event"].set()
 
 
 def format_sql_identifier(name):
@@ -76,16 +572,206 @@ BASE_SQL_KEYWORDS = [
 ]
 
 
-def record_query_history(query):
-    """Adds executed query to session history (deduplicated, newest first)."""
+def _populate_session_column_types(session):
+    """Populates `column_types` mapping `{table: {col: type}}` from SQLite PRAGMA table_info."""
+    if not session:
+        return {}
+    conn = session.get("conn")
+    tables = session.get("tables") or {}
+    col_types = {}
+    if conn and tables:
+        q_lock = session.get("query_lock")
+        try:
+            for tname in tables:
+                safe_t = str(tname).replace('"', '""')
+                if q_lock:
+                    with q_lock:
+                        info = conn.execute(f'PRAGMA table_info("{safe_t}");').fetchall()
+                else:
+                    info = conn.execute(f'PRAGMA table_info("{safe_t}");').fetchall()
+                col_types[tname] = {row[1]: (row[2] or "TEXT") for row in info if len(row) >= 3}
+        except Exception:
+            pass
+    session["column_types"] = col_types
+    return col_types
+
+
+def _get_session_column_types(session):
+    if not session:
+        return {}
+    if "column_types" in session and session["column_types"]:
+        return session["column_types"]
+    return _populate_session_column_types(session)
+
+
+def _format_max_rows_label(limit):
+    """Formats a max_result_rows integer into a compact toolbar label."""
+    val = int(limit or 0)
+    if val <= 0:
+        return "∞"
+    if val >= 1000000 and val % 1000000 == 0:
+        return f"{val // 1000000}M"
+    if val >= 1000 and val % 1000 == 0:
+        return f"{val // 1000}k"
+    return f"{val:,}"
+
+
+def _has_explicit_top_level_limit(query):
+    """Returns True if SQL contains an explicit LIMIT clause outside CTEs, subqueries, strings, or comments."""
+    if not query or not isinstance(query, str):
+        return False
+
+    chars = []
+    n = len(query)
+    i = 0
+    depth = 0
+    while i < n:
+        ch = query[i]
+        nxt = query[i + 1] if i + 1 < n else ""
+
+        if ch == "-" and nxt == "-":
+            i += 2
+            while i < n and query[i] != "\n":
+                i += 1
+            chars.append(" ")
+            continue
+
+        if ch == "/" and nxt == "*":
+            end = query.find("*/", i + 2)
+            i = (end + 2) if end != -1 else n
+            chars.append(" ")
+            continue
+
+        if ch == "'":
+            i += 1
+            while i < n:
+                if query[i] == "'":
+                    if i + 1 < n and query[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            chars.append(" ")
+            continue
+
+        if ch == '"':
+            i += 1
+            while i < n:
+                if query[i] == '"':
+                    if i + 1 < n and query[i + 1] == '"':
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            chars.append(" ")
+            continue
+
+        if ch == "`":
+            i += 1
+            while i < n:
+                if query[i] == "`":
+                    if i + 1 < n and query[i + 1] == "`":
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            chars.append(" ")
+            continue
+
+        if ch == "[":
+            end = query.find("]", i + 1)
+            i = (end + 1) if end != -1 else n
+            chars.append(" ")
+            continue
+
+        if ch == "(":
+            depth += 1
+            chars.append(" ")
+            i += 1
+            continue
+
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+            chars.append(" ")
+            i += 1
+            continue
+
+        if depth == 0:
+            chars.append(ch)
+        else:
+            chars.append(" ")
+        i += 1
+
+    top_level_sql = "".join(chars)
+    return bool(re.search(r"\bLIMIT\b", top_level_sql, re.IGNORECASE))
+
+
+def _fetch_rows_bounded(cursor, settings, query=None, max_rows_override=None):
+    """Fetches rows up to `max_result_rows`, override, or explicit top-level LIMIT, returning `(rows, was_truncated)`."""
+    if not cursor or cursor.description is None:
+        return [], False
+    if max_rows_override is not None:
+        max_rows = max(0, int(max_rows_override))
+    elif settings.get("respect_explicit_sql_limit", True) and query and _has_explicit_top_level_limit(query):
+        max_rows = 0
+    else:
+        max_rows = max(0, int(settings.get("max_result_rows", 50000) or 0))
+    if max_rows > 0:
+        rows = cursor.fetchmany(max_rows + 1)
+        if len(rows) > max_rows:
+            return rows[:max_rows], True
+        return rows, False
+    return cursor.fetchall(), False
+
+
+def _execute_bounded_query(conn, q_lock, query, settings, max_rows_override=None, commit_mutating=False):
+    """Executes SQL with optional lock and bounded fetch, returning `(headers, rows, was_truncated)`."""
+    def _run():
+        cursor = conn.cursor()
+        cursor.execute(query)
+        rows, was_truncated = _fetch_rows_bounded(
+            cursor, settings, query=query, max_rows_override=max_rows_override
+        )
+        headers = [desc[0] for desc in cursor.description] if cursor.description else []
+        if commit_mutating and is_mutating_sql(query):
+            conn.commit()
+        return headers, rows, was_truncated
+
+    if q_lock:
+        with q_lock:
+            return _run()
+    return _run()
+
+
+def record_query_history(query, async_save=True, store_path=None):
+    """Adds executed query to persistent history (deduplicated, newest first)."""
     q = query.strip()
     if not q:
         return
+    _ensure_query_store_loaded(store_path=store_path)
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    max_hist = int(settings.get("query_history_max", 50) or 50)
     if q in QUERY_HISTORY:
         QUERY_HISTORY.remove(q)
     QUERY_HISTORY.insert(0, q)
-    if len(QUERY_HISTORY) > 25:
-        del QUERY_HISTORY[25:]
+    if max_hist > 0 and len(QUERY_HISTORY) > max_hist:
+        del QUERY_HISTORY[max_hist:]
+
+    if settings.get("persist_query_history", True):
+        hist_snap = list(QUERY_HISTORY)
+        saved_snap = list(SAVED_QUERIES)
+        if async_save:
+            threading.Thread(
+                target=_save_query_store,
+                args=(hist_snap, saved_snap, store_path),
+                daemon=True,
+            ).start()
+        else:
+            _save_query_store(hist_snap, saved_snap, store_path=store_path)
 
 
 def format_as_markdown_table(headers, rows):
@@ -95,7 +781,7 @@ def format_as_markdown_table(headers, rows):
     col_count = len(headers)
     clean_headers = [str(h).replace("|", "\\|").replace("\n", " ").strip() for h in headers]
 
-    col_widths = [len(h) for h in clean_headers]
+    col_widths = [max(3, len(h)) for h in clean_headers]
     clean_rows = []
     for r in rows:
         row_vals = []
@@ -110,7 +796,7 @@ def format_as_markdown_table(headers, rows):
         clean_rows.append(row_vals)
 
     header_line = "| " + " | ".join(h.ljust(col_widths[c]) for c, h in enumerate(clean_headers)) + " |"
-    sep_line = "| " + " | ".join("-" * max(3, col_widths[c]) for c in range(col_count)) + " |"
+    sep_line = "| " + " | ".join("-" * col_widths[c] for c in range(col_count)) + " |"
 
     lines = [header_line, sep_line]
     for row in clean_rows:
@@ -119,17 +805,238 @@ def format_as_markdown_table(headers, rows):
     return "\n".join(lines) + "\n"
 
 
-def export_query_results(window, table_name, headers, rows, elapsed, query_name="Results"):
-    """Exports SQL query results as either CSV or Markdown table based on user settings."""
+def format_as_sil_dump(table_name, headers, rows):
+    """Formats query results as a valid @CREATE(CREATE VIEW ... VALUES (...);) SIL dump."""
+    safe_table = re.sub(r'[^\w]', '_', str(table_name or "DATA"))
+    cols_list = ", ".join(str(h) for h in (headers or []))
+    header_line = f"@CREATE(CREATE VIEW {safe_table} AS SELECT {cols_list} FROM {safe_table} VALUES"
+    if not rows:
+        return header_line + "\n);\n"
+
+    def _fmt_sil_val(v):
+        if v is None:
+            return "NULL"
+        if isinstance(v, bool):
+            return "1" if v else "0"
+        if isinstance(v, (int, float)):
+            return str(v)
+        escaped = str(v).replace("'", "''")
+        return f"'{escaped}'"
+
+    tuple_lines = []
+    col_count = len(headers) if headers else (len(rows[0]) if rows else 0)
+    total = len(rows)
+    for idx, r in enumerate(rows):
+        vals = [_fmt_sil_val(r[c] if c < len(r) else None) for c in range(col_count)]
+        suffix = ");" if idx == total - 1 else "),"
+        tuple_lines.append("  (" + ", ".join(vals) + suffix)
+
+    return header_line + "\n" + "\n".join(tuple_lines) + "\n"
+
+
+def format_as_json(table_name, headers, rows, elapsed, query=None, include_query=False, include_meta=True, truncated=False):
+    """Formats query results as valid JSON array (or object when query/metadata embedding is enabled)."""
+    col_count = len(headers)
+    records = [
+        {headers[c]: (row[c] if c < len(row) else None) for c in range(col_count)}
+        for row in rows
+    ]
+    if include_query and query and str(query).strip():
+        payload = {}
+        if include_meta:
+            payload["table"] = table_name
+            payload["row_count"] = len(rows)
+            payload["elapsed_ms"] = elapsed
+            if truncated:
+                payload["truncated"] = True
+        payload["query"] = str(query).strip()
+        payload["rows"] = records
+        return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(records, indent=2, ensure_ascii=False) + "\n"
+
+
+def _format_query_output_block(fmt, table_name, row_count, elapsed, query, include_meta=True, truncated=False):
+    """Formats the SQL query and optional execution metadata for CSV, TSV, Markdown, or SIL output."""
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return ""
+
+    trunc_tag = " | TRUNCATED" if truncated else ""
+
+    if fmt == "markdown":
+        parts = []
+        if include_meta:
+            parts.append(f"> **Table:** `{table_name}` | **Rows:** {row_count}{trunc_tag} | **Elapsed:** {elapsed} ms")
+            parts.append("")
+        parts.append("```sql")
+        parts.append(clean_q)
+        parts.append("```")
+        return "\n".join(parts) + "\n"
+
+    prefix = "--" if fmt == "sil" else "#"
+    lines = []
+    if include_meta:
+        lines.append(f"{prefix} Table: {table_name} | Rows: {row_count}{trunc_tag} | Elapsed: {elapsed} ms")
+    q_lines = clean_q.splitlines()
+    lines.append(f"{prefix} Query: {q_lines[0]}")
+    for ql in q_lines[1:]:
+        lines.append(f"{prefix}        {ql}")
+    return "\n".join(lines) + "\n"
+
+
+class SilReplaceBufferContentCommand(sublime_plugin.TextCommand):
+    """Safely replaces the entire buffer content with an active edit token."""
+
+    def run(self, edit, content="", cursor_to_end=False, scroll_to_top=False):
+        was_ro = self.view.is_read_only()
+        if was_ro:
+            self.view.set_read_only(False)
+        self.view.replace(edit, sublime.Region(0, self.view.size()), content)
+        if was_ro:
+            self.view.set_read_only(True)
+
+        if cursor_to_end:
+            end_pt = self.view.size()
+            self.view.sel().clear()
+            self.view.sel().add(sublime.Region(end_pt, end_pt))
+            self.view.show(end_pt)
+        elif scroll_to_top:
+            self.view.sel().clear()
+            self.view.sel().add(sublime.Region(0, 0))
+            self.view.set_viewport_position((0, 0), False)
+
+
+def export_query_results(
+    window,
+    table_name,
+    headers,
+    rows,
+    elapsed,
+    query_name="Results",
+    query=None,
+    source_view_id=None,
+    reuse_tab=None,
+    truncated=False,
+):
+    """Exports SQL query results in CSV, Markdown, TSV, JSON, or SIL format based on user settings."""
     settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
-    fmt = settings.get("default_result_format", "csv").lower()
+    fmt = settings.get("default_result_format", "csv").strip().lower()
+    if fmt not in ("csv", "markdown", "tsv", "json", "sil"):
+        fmt = "csv"
+
+    raw_placement = settings.get("query_output_placement", "header")
+    if isinstance(raw_placement, bool):
+        placement = "header" if raw_placement else "none"
+    else:
+        placement = str(raw_placement or "none").strip().lower()
+        if placement not in ("header", "footer", "none"):
+            placement = "header"
+
+    include_meta = bool(settings.get("query_output_include_metadata", True))
+    query_block = ""
+    if fmt != "json" and placement != "none" and query and str(query).strip():
+        query_block = _format_query_output_block(
+            fmt, table_name, len(rows), elapsed, str(query),
+            include_meta=include_meta, truncated=truncated,
+        )
+
+    if fmt == "markdown":
+        target_name = f"{table_name} {query_name}.md"
+        table_body = format_as_markdown_table(headers, rows)
+        if query_block and placement == "header":
+            content = query_block + "\n" + table_body
+        elif query_block and placement == "footer":
+            content = table_body + "\n" + query_block
+        else:
+            content = table_body
+    elif fmt == "json":
+        target_name = f"{table_name} {query_name}.json"
+        content = format_as_json(
+            table_name,
+            headers,
+            rows,
+            elapsed,
+            query=query,
+            include_query=(placement != "none" and bool(query and str(query).strip())),
+            include_meta=include_meta,
+            truncated=truncated,
+        )
+    elif fmt == "sil":
+        target_name = f"{table_name} {query_name}.sil"
+        sil_body = format_as_sil_dump(table_name, headers, rows)
+        if query_block and placement == "header":
+            content = query_block + sil_body
+        elif query_block and placement == "footer":
+            content = sil_body + query_block
+        else:
+            content = sil_body
+    else:
+        ext = "tsv" if fmt == "tsv" else "csv"
+        target_name = f"{table_name} {query_name}.{ext}"
+        delimiter = "\t" if fmt == "tsv" else settings.get("export_delimiter", ",")
+        output_buffer = io.StringIO()
+        writer = csv.writer(output_buffer, delimiter=delimiter, lineterminator="\n")
+        writer.writerow(headers)
+        writer.writerows(rows)
+        csv_body = output_buffer.getvalue()
+
+        if query_block and placement == "header":
+            content = query_block + csv_body
+        elif query_block and placement == "footer":
+            content = csv_body + query_block
+        else:
+            content = csv_body
+
+    if reuse_tab is None:
+        should_reuse = bool(settings.get("reuse_results_tab", True)) and (source_view_id is not None)
+    else:
+        should_reuse = bool(reuse_tab) and (source_view_id is not None)
+
+    target_view = None
+    if should_reuse:
+        for v in window.views():
+            try:
+                if (
+                    v.is_valid()
+                    and v.is_scratch()
+                    and not v.file_name()
+                    and v.settings().get("sil_results_source_id") == source_view_id
+                    and v.settings().get("sil_results_format") == fmt
+                    and v.settings().get("sil_results_query_name") == query_name
+                ):
+                    target_view = v
+                    break
+            except Exception:
+                continue
+
+    trunc_note = " (truncated)" if truncated else ""
+
+    if target_view is not None:
+        t_settings = target_view.settings()
+        if source_view_id is not None:
+            t_settings.set("sil_results_source_id", source_view_id)
+        t_settings.set("sil_results_last_query", str(query or "").strip())
+        t_settings.set("sil_results_table_name", str(table_name or "DATA"))
+        t_settings.set("sil_results_truncated", bool(truncated))
+        target_view.set_name(target_name)
+        target_view.run_command("sil_replace_buffer_content", {"content": content, "scroll_to_top": True})
+        window.focus_view(target_view)
+        sublime.status_message(f"Rapscallion Tools: SIL - {len(rows)} rows{trunc_note} returned in {elapsed}ms.")
+        return target_view
 
     new_view = window.new_file()
     new_view.set_scratch(True)
+    new_view.set_name(target_name)
+    r_settings = new_view.settings()
+    if source_view_id is not None:
+        r_settings.set("sil_results_source_id", source_view_id)
+    r_settings.set("sil_results_format", fmt)
+    r_settings.set("sil_results_query_name", query_name)
+    r_settings.set("sil_results_last_query", str(query or "").strip())
+    r_settings.set("sil_results_table_name", str(table_name or "DATA"))
+    r_settings.set("sil_results_truncated", bool(truncated))
 
     if fmt == "markdown":
-        new_view.set_name(f"{table_name} {query_name}.md")
-        content = format_as_markdown_table(headers, rows)
         syntax_candidates = [
             "Packages/Markdown/Markdown.sublime-syntax",
             "Packages/Markdown/MultiMarkdown.sublime-syntax"
@@ -148,15 +1055,23 @@ def export_query_results(window, table_name, headers, rows, elapsed, query_name=
                 new_view.assign_syntax("scope:text.html.markdown")
             except Exception:
                 pass
+    elif fmt == "json":
+        try:
+            new_view.assign_syntax("Packages/JSON/JSON.sublime-syntax")
+        except Exception:
+            try:
+                new_view.assign_syntax("scope:source.json")
+            except Exception:
+                pass
+    elif fmt == "sil":
+        try:
+            new_view.assign_syntax("Packages/RapscallionSILTools/SIL (Rainbow).sublime-syntax")
+        except Exception:
+            try:
+                new_view.assign_syntax("scope:text.rainbow.sil")
+            except Exception:
+                pass
     else:
-        new_view.set_name(f"{table_name} {query_name}.csv")
-        delimiter = settings.get("export_delimiter", ",")
-        output_buffer = io.StringIO()
-        writer = csv.writer(output_buffer, delimiter=delimiter, lineterminator="\n")
-        writer.writerow(headers)
-        writer.writerows(rows)
-        content = output_buffer.getvalue()
-
         preferred = settings.get("preferred_csv_syntax", "").strip()
         syntax_candidates = []
         if preferred:
@@ -185,7 +1100,7 @@ def export_query_results(window, table_name, headers, rows, elapsed, query_name=
                 pass
 
     new_view.run_command("append", {"characters": content})
-    sublime.status_message(f"Rapscallion Tools: SIL - {len(rows)} rows returned in {elapsed}ms.")
+    sublime.status_message(f"Rapscallion Tools: SIL - {len(rows)} rows{trunc_note} returned in {elapsed}ms.")
     return new_view
 
 
@@ -262,29 +1177,320 @@ def extract_row_tokens(line_str):
 # ==============================================================================
 
 class SilProgressIndicator:
-    def __init__(self, view, label="Processing"):
+    """High-visibility progress banner/popup/panel + status bar indicator with cancellation."""
+
+    def __init__(self, view, label="Processing", settings=None, banner_view=None):
         self.view = view
         self.label = label
         self.step = 0
         self.is_running = False
         self.spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
+        if settings is None:
+            settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        self.mode = str(settings.get("progress_display_mode", "panel") or "panel").strip().lower()
+        if self.mode not in ("banner", "popup", "panel", "status_bar"):
+            self.mode = "panel"
+        self.delay_ms = max(0, int(settings.get("progress_show_delay_ms", 200) or 0))
+        self.completion_toast_ms = max(0, int(settings.get("progress_completion_toast_ms", 1500) or 0))
+
+        self.banner_view = banner_view if banner_view is not None else self._resolve_banner_view(view)
+        self._lock = threading.Lock()
+        self.cancel_event = threading.Event()
+        self.table = ""
+        self.rows = 0
+        self.pct = None
+        self.detail = ""
+        self._start_time = time.monotonic()
+        self._visual_shown = False
+        self._popup_shown = False
+        self._panel_view = None
+        self._dismiss_token = 0
+
+    def _resolve_banner_view(self, view):
+        if not view or not view.is_valid():
+            return view
+        if not view.settings().get("is_sil_query_bar"):
+            return view
+        src_id = view.settings().get("sil_source_view_id")
+        if src_id:
+            try:
+                for w in sublime.windows():
+                    for v in w.views():
+                        if v.id() == src_id and v.is_valid():
+                            return v
+            except Exception:
+                pass
+        return view
+
     def start(self):
+        self._start_time = time.monotonic()
         self.is_running = True
         self._animate()
 
-    def _animate(self):
-        if not self.is_running or not self.view.is_valid():
-            return
-        frame = self.spinner[self.step % len(self.spinner)]
-        self.view.set_status("sil_query_progress", f"{frame} {self.label}...")
-        self.step += 1
-        sublime.set_timeout(self._animate, 80)
+    def update(self, table=None, rows=None, pct=None, detail=None):
+        """Thread-safe progress state update from background workers."""
+        with self._lock:
+            if table is not None:
+                self.table = str(table)
+            if rows is not None:
+                self.rows = int(rows)
+            if pct is not None:
+                self.pct = max(0, min(100, int(pct)))
+            if detail is not None:
+                self.detail = str(detail)
 
-    def stop(self, final_msg=""):
+    def cancel(self):
+        self.cancel_event.set()
+        with self._lock:
+            self.detail = "Cancelling..."
+        if self.mode in ("banner", "popup", "panel") and self._visual_shown:
+            sublime.set_timeout(lambda: self._render_visual(), 0)
+
+    def is_cancelled(self):
+        return self.cancel_event.is_set()
+
+    def elapsed_seconds(self):
+        return max(0.0, time.monotonic() - self._start_time)
+
+    def _snapshot(self):
+        with self._lock:
+            return self.table, self.rows, self.pct, self.detail
+
+    def _build_status_text(self):
+        frame = self.spinner[self.step % len(self.spinner)]
+        table, rows, pct, detail = self._snapshot()
+        parts = [f"{frame} {self.label}"]
+        if table:
+            parts.append(f"— {table}")
+        if rows > 0:
+            parts.append(f": {rows:,} rows")
+        if pct is not None:
+            parts.append(f"({pct}%)")
+        if detail:
+            parts.append(f"[{detail}]")
+        parts.append(f"· {self.elapsed_seconds():.1f}s")
+        return " ".join(parts)
+
+    def _build_progress_html(self, done=False, summary="", cancelled=False):
+        table, rows, pct, detail = self._snapshot()
+        elapsed = self.elapsed_seconds()
+
+        if cancelled:
+            accent = "var(--yellowish)"
+            title_txt = html.escape(f"⏹ {self.label} Cancelled")
+            meta_html = '<span class="stats">Aborted cleanly.</span>'
+            action_html = '<a class="btn" href="dismiss">[Dismiss]</a>'
+        elif done:
+            accent = "var(--greenish)"
+            title_txt = html.escape("✓ SIL Ready")
+            meta_html = f'<span class="stats">{html.escape(summary or f"{rows:,} rows in {elapsed:.1f}s")}</span>'
+            action_html = '<a class="btn" href="dismiss">[Dismiss]</a>'
+        else:
+            accent = "var(--bluish)"
+            frame = self.spinner[self.step % len(self.spinner)]
+            title_txt = html.escape(f"{frame} {self.label}" + (f" — {table}" if table else ""))
+            width = 24
+            if pct is not None:
+                filled = max(0, min(width, int(round((pct / 100.0) * width))))
+                fill_txt = "&nbsp;" * filled
+                empty_txt = "&nbsp;" * (width - filled)
+                bar_html = (
+                    '<span class="bar-track">'
+                    + (f'<span class="bar-fill">{fill_txt}</span>' if filled else "")
+                    + (f'<span class="bar-empty">{empty_txt}</span>' if filled < width else "")
+                    + '</span>'
+                )
+                pct_str = f"{pct}%"
+            else:
+                pos = self.step % width
+                pulse_cells = set((pos + offset) % width for offset in range(5))
+                segs = []
+                for idx in range(width):
+                    cls = "bar-fill" if idx in pulse_cells else "bar-empty"
+                    segs.append(f'<span class="{cls}">&nbsp;</span>')
+                bar_html = '<span class="bar-track">' + "".join(segs) + '</span>'
+                pct_str = "…"
+            rows_str = f"{rows:,} rows" if rows > 0 else (detail or "Parsing...")
+            stats_txt = html.escape(f"{pct_str}  ·  {rows_str}  ·  {elapsed:.1f}s")
+            meta_html = f'{bar_html} <span class="stats">{stats_txt}</span>'
+            if self.is_cancelled():
+                action_html = '<span class="muted">Cancelling…</span>'
+            else:
+                action_html = '<a class="cancel" href="cancel">[Cancel]</a>'
+
+        return (
+            f'<body><style>'
+            f'body {{ margin: 0; padding: 3px 2px; font-family: system-ui, sans-serif; }}'
+            f'.card {{'
+            f'  background-color: color(var(--background) blend(var(--foreground) 91%));'
+            f'  border-left: 4px solid {accent};'
+            f'  border-radius: 3px;'
+            f'  padding: 6px 12px;'
+            f'  color: var(--foreground);'
+            f'}}'
+            f'.title {{ font-weight: bold; color: {accent}; font-size: 0.96rem; }}'
+            f'.meta {{ margin-top: 4px; font-size: 0.88rem; }}'
+            f'.bar-track {{ font-family: monospace; font-size: 0.78rem; margin-right: 8px; }}'
+            f'.bar-fill {{ background-color: {accent}; }}'
+            f'.bar-empty {{ background-color: color(var(--foreground) alpha(0.16)); }}'
+            f'.stats {{ font-family: monospace; font-size: 0.88rem; }}'
+            f'.cancel {{ color: var(--redish); text-decoration: none; font-weight: bold; margin-left: 12px; }}'
+            f'.btn {{ color: var(--bluish); text-decoration: none; margin-left: 12px; }}'
+            f'.muted {{ color: color(var(--foreground) alpha(0.65)); margin-left: 12px; }}'
+            f'</style>'
+            f'<div class="card">'
+            f'<div class="title">{title_txt} {action_html}</div>'
+            f'<div class="meta">{meta_html}</div>'
+            f'</div></body>'
+        )
+
+    def _on_navigate(self, href):
+        if href == "cancel":
+            self.cancel()
+        elif href == "dismiss":
+            self._dismiss_token += 1
+            self._clear_visual()
+
+    def _anchor_region(self, target_view):
+        try:
+            if hasattr(target_view, "visible_region"):
+                vis = target_view.visible_region()
+                line_reg = target_view.line(vis.a)
+                return sublime.Region(line_reg.a, line_reg.a)
+        except Exception:
+            pass
+        return sublime.Region(0, 0)
+
+    def _render_visual(self, done=False, summary="", cancelled=False):
+        target = self.banner_view if (self.banner_view and self.banner_view.is_valid()) else self.view
+        if not target or not target.is_valid():
+            return
+
+        if self.mode == "banner":
+            vid = target.id()
+            pset = SIL_PROGRESS_PHANTOMS.get(vid)
+            if pset is None:
+                pset = sublime.PhantomSet(target, "sil_progress_banner")
+                SIL_PROGRESS_PHANTOMS[vid] = pset
+            html_str = self._build_progress_html(done=done, summary=summary, cancelled=cancelled)
+            anchor = self._anchor_region(target)
+            layout = getattr(sublime, "LAYOUT_BLOCK", 1)
+            pset.update([sublime.Phantom(anchor, html_str, layout, on_navigate=self._on_navigate)])
+        elif self.mode == "popup":
+            html_str = self._build_progress_html(done=done, summary=summary, cancelled=cancelled)
+            if self._popup_shown and hasattr(target, "is_popup_visible") and target.is_popup_visible() and hasattr(target, "update_popup"):
+                target.update_popup(html_str)
+            else:
+                target.show_popup(
+                    html_str,
+                    flags=0,
+                    location=-1,
+                    max_width=640,
+                    on_navigate=self._on_navigate,
+                )
+                self._popup_shown = True
+        elif self.mode == "panel":
+            win = target.window() or sublime.active_window()
+            if not win or not win.is_valid():
+                return
+            if win.active_panel() == f"output.{QUERY_BAR_PANEL_NAME}":
+                return
+            panel_v = win.find_output_panel(SIL_PROGRESS_PANEL_NAME)
+            if panel_v is None:
+                panel_v = win.create_output_panel(SIL_PROGRESS_PANEL_NAME)
+            if panel_v and panel_v.is_valid():
+                p_settings = panel_v.settings()
+                if not p_settings.get("sil_progress_panel_configured"):
+                    p_settings.set("sil_progress_panel_configured", True)
+                    p_settings.set("gutter", False)
+                    p_settings.set("line_numbers", False)
+                    p_settings.set("word_wrap", False)
+                    p_settings.set("highlight_line", False)
+                    p_settings.set("scroll_past_end", False)
+                    panel_v.set_scratch(True)
+                    panel_v.set_read_only(True)
+                self._panel_view = panel_v
+                if win.active_panel() != f"output.{SIL_PROGRESS_PANEL_NAME}":
+                    win.run_command("show_panel", {"panel": f"output.{SIL_PROGRESS_PANEL_NAME}"})
+                pvid = panel_v.id()
+                pset = SIL_PROGRESS_PHANTOMS.get(pvid)
+                if pset is None:
+                    pset = sublime.PhantomSet(panel_v, "sil_progress_panel_card")
+                    SIL_PROGRESS_PHANTOMS[pvid] = pset
+                html_str = self._build_progress_html(done=done, summary=summary, cancelled=cancelled)
+                layout = getattr(sublime, "LAYOUT_INLINE", 1)
+                pset.update([sublime.Phantom(sublime.Region(0, 0), html_str, layout, on_navigate=self._on_navigate)])
+
+    def _clear_visual(self):
+        target = self.banner_view if (self.banner_view and self.banner_view.is_valid()) else self.view
+        if target and target.is_valid():
+            vid = target.id()
+            pset = SIL_PROGRESS_PHANTOMS.get(vid)
+            if pset is not None:
+                try:
+                    pset.update([])
+                except Exception:
+                    pass
+            if self._popup_shown:
+                try:
+                    if hasattr(target, "hide_popup"):
+                        target.hide_popup()
+                except Exception:
+                    pass
+                self._popup_shown = False
+        if self._panel_view and self._panel_view.is_valid():
+            pset_p = SIL_PROGRESS_PHANTOMS.get(self._panel_view.id())
+            if pset_p is not None:
+                try:
+                    pset_p.update([])
+                except Exception:
+                    pass
+        if self.mode == "panel":
+            try:
+                win = (
+                    (self._panel_view.window() if self._panel_view and self._panel_view.is_valid() else None)
+                    or (target.window() if target and target.is_valid() else None)
+                )
+                if win and win.is_valid() and win.active_panel() == f"output.{SIL_PROGRESS_PANEL_NAME}":
+                    win.run_command("hide_panel", {"panel": f"output.{SIL_PROGRESS_PANEL_NAME}"})
+            except Exception:
+                pass
+
+    def _animate(self):
+        if not self.is_running or not self.view or not self.view.is_valid():
+            return
+        self.view.set_status("sil_query_progress", self._build_status_text())
+        if self.mode != "status_bar" and (self.elapsed_seconds() * 1000.0) >= self.delay_ms:
+            self._visual_shown = True
+            self._render_visual()
+        self.step += 1
+        sublime.set_timeout(self._animate, 100)
+
+    def stop(self, final_msg="", summary="", cancelled=False, error=False):
         self.is_running = False
-        if self.view.is_valid():
+        if self.view and self.view.is_valid():
             self.view.erase_status("sil_query_progress")
+
+        if (
+            self._visual_shown
+            and not cancelled
+            and not error
+            and self.completion_toast_ms > 0
+            and self.mode in ("banner", "popup", "panel")
+        ):
+            self._dismiss_token += 1
+            tok = self._dismiss_token
+            self._render_visual(done=True, summary=summary)
+
+            def _auto_dismiss():
+                if self._dismiss_token == tok:
+                    self._clear_visual()
+
+            sublime.set_timeout(_auto_dismiss, self.completion_toast_ms)
+        else:
+            self._clear_visual()
+
         if final_msg:
             sublime.status_message(final_msg)
 
@@ -430,10 +1636,32 @@ class SilSqliteCompletionListener(sublime_plugin.EventListener):
             if not is_panel and not is_scratch:
                 return None
 
-            tbl = ACTIVE_COMPLETIONS.get("table", "DATA")
+            source_id = view.settings().get("sil_source_view_id")
+            active_tbl = view.settings().get("sil_table_name")
+
+            session = None
+            if source_id is not None:
+                with _CACHE_LOCK:
+                    cand = SIL_DB_CACHE.get(source_id)
+                    if cand and cand.get("tables"):
+                        session = cand
+
+            if session:
+                tables_map = session.get("tables", {})
+                table_names = list(tables_map.keys())
+                tbl = active_tbl if active_tbl in tables_map else (session.get("table_name") or (table_names[0] if table_names else "DATA"))
+                columns = tables_map.get(tbl, [])
+                col_types_map = _get_session_column_types(session)
+            else:
+                tbl = active_tbl or ACTIVE_COMPLETIONS.get("table", "DATA")
+                table_names = ACTIVE_COMPLETIONS.get("tables", [tbl])
+                columns = ACTIVE_COMPLETIONS.get("columns", [])
+                col_types_map = ACTIVE_COMPLETIONS.get("column_types", {})
+                tables_map = {tbl: columns}
+
             items = []
 
-            for t in ACTIVE_COMPLETIONS.get("tables", [tbl]):
+            for t in table_names:
                 items.append(
                     sublime.CompletionItem(
                         trigger=t,
@@ -453,15 +1681,36 @@ class SilSqliteCompletionListener(sublime_plugin.EventListener):
                 )
             )
 
-            for col in ACTIVE_COMPLETIONS.get("columns", []):
+            active_types = col_types_map.get(tbl, {})
+            for col in columns:
+                ctype = active_types.get(col)
+                ann = f"Col ({ctype})" if ctype else "Column"
                 items.append(
                     sublime.CompletionItem(
                         trigger=col,
-                        annotation="Column",
+                        annotation=ann,
                         completion=col,
                         kind=sublime.KIND_VARIABLE
                     )
                 )
+
+            # Secondary tables' qualified columns for multi-table SIL dumps
+            if len(table_names) > 1:
+                for other_t in table_names:
+                    if other_t == tbl:
+                        continue
+                    other_types = col_types_map.get(other_t, {})
+                    for col in tables_map.get(other_t, []):
+                        ctype = other_types.get(col)
+                        ann = f"{other_t} ({ctype})" if ctype else other_t
+                        items.append(
+                            sublime.CompletionItem(
+                                trigger=f"{other_t}.{col}",
+                                annotation=ann,
+                                completion=f"{other_t}.{col}",
+                                kind=sublime.KIND_VARIABLE
+                            )
+                        )
 
             for trigger, snippet in BASE_SQL_KEYWORDS:
                 is_func = trigger.endswith("()")
@@ -486,6 +1735,9 @@ class SilSqliteCompletionListener(sublime_plugin.EventListener):
         try:
             if not view.settings().get("is_sil_sql_panel"):
                 return
+            if view.settings().get("sil_suppress_autocomplete_once"):
+                view.settings().erase("sil_suppress_autocomplete_once")
+                return
 
             sel = view.sel()
             if not sel:
@@ -493,6 +1745,10 @@ class SilSqliteCompletionListener(sublime_plugin.EventListener):
 
             pt = sel[0].b
             if pt == 0:
+                return
+            if view.settings().get("is_sil_query_bar") and pt <= 1:
+                return
+            if view.match_selector(max(0, pt - 1), "comment") or view.match_selector(pt, "comment"):
                 return
 
             text_before = view.substr(sublime.Region(max(0, pt - 5), pt))
@@ -519,7 +1775,7 @@ class SilSqliteCompletionListener(sublime_plugin.EventListener):
 # Shared SQLite Ingestion Engine
 # ==============================================================================
 
-def ingest_view_data(view, settings, progress=None):
+def ingest_view_data(view, settings, progress=None, stats=None):
     """Parses active SIL or CSV view and populates an in-memory SQLite database."""
     file_name = view.file_name() or ""
     tab_name = view.name() or ""
@@ -534,14 +1790,16 @@ def ingest_view_data(view, settings, progress=None):
     )
     is_csv = (
         "CSV" in syntax
-        or file_name.lower().endswith(".csv")
+        or file_name.lower().endswith((".csv", ".tsv"))
         or "Results.csv" in tab_name
+        or "Results.tsv" in tab_name
         or "Results.md" in tab_name
     )
 
     if not is_sil and not is_csv:
         return None, None, None
 
+    eff_stats = stats if isinstance(stats, dict) else {"rows": 0}
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.execute("PRAGMA synchronous = OFF;")
     conn.execute("PRAGMA temp_store = MEMORY;")
@@ -553,12 +1811,27 @@ def ingest_view_data(view, settings, progress=None):
         and os.path.isfile(file_name)
     )
 
-    if use_disk:
-        with open(file_name, "r", encoding="utf-8", errors="replace") as stream:
-            parsed_tables = _ingest_sil_stream(conn, stream, settings) if is_sil else _ingest_csv_stream(conn, stream, tab_name, settings)
-    else:
-        stream = io.StringIO(view.substr(sublime.Region(0, view.size())))
-        parsed_tables = _ingest_sil_stream(conn, stream, settings) if is_sil else _ingest_csv_stream(conn, stream, tab_name, settings)
+    try:
+        if use_disk:
+            total_bytes = os.path.getsize(file_name)
+            with open(file_name, "r", encoding="utf-8", errors="replace") as raw_stream:
+                stream = _CountingTextStream(raw_stream, total_size=total_bytes)
+                parsed_tables = (
+                    _ingest_sil_stream(conn, stream, settings, progress=progress, stats=eff_stats)
+                    if is_sil
+                    else _ingest_csv_stream(conn, stream, tab_name, settings, progress=progress, stats=eff_stats)
+                )
+        else:
+            raw_text = view.substr(sublime.Region(0, view.size()))
+            stream = _CountingTextStream(io.StringIO(raw_text), total_size=len(raw_text))
+            parsed_tables = (
+                _ingest_sil_stream(conn, stream, settings, progress=progress, stats=eff_stats)
+                if is_sil
+                else _ingest_csv_stream(conn, stream, tab_name, settings, progress=progress, stats=eff_stats)
+            )
+    except SilIngestionCancelled:
+        _close_conn_safe(conn)
+        raise
 
     return conn, parsed_tables, is_sil
 
@@ -581,8 +1854,9 @@ def extract_headers_fast(view):
     )
     is_csv = (
         "CSV" in syntax
-        or file_name.lower().endswith(".csv")
+        or file_name.lower().endswith((".csv", ".tsv"))
         or "Results.csv" in tab_name
+        or "Results.tsv" in tab_name
         or "Results.md" in tab_name
     )
 
@@ -602,9 +1876,15 @@ def extract_headers_fast(view):
                 parsed[tname] = cols
         return parsed or None
 
-    # CSV fast header
-    first_nl = head_text.find("\n")
-    first_line = head_text[:first_nl] if first_nl != -1 else head_text
+    # CSV fast header (skip leading # / -- comment lines and blank lines)
+    first_line = ""
+    for candidate_line in head_text.splitlines():
+        s = candidate_line.strip()
+        if s and not s.startswith("#") and not s.startswith("--"):
+            first_line = candidate_line
+            break
+    if not first_line:
+        return None
     header = next(csv.reader([first_line]), None)
     if not header:
         return None
@@ -658,7 +1938,10 @@ def _convert_row(row, col_types, col_count):
     return conv_row
 
 
-def _create_and_populate_table(cursor, table_name, cols, rows_iter, settings):
+def _create_and_populate_table(cursor, table_name, cols, rows_iter, settings, progress=None, stream=None, stats=None):
+    if progress and progress.is_cancelled():
+        raise SilIngestionCancelled("Ingestion cancelled by user.")
+
     sample_size = settings.get("type_inference_sample_size", 100)
     peek_count = sample_size if sample_size > 0 else 1
     sample_rows = list(itertools.islice(rows_iter, peek_count))
@@ -676,22 +1959,34 @@ def _create_and_populate_table(cursor, table_name, cols, rows_iter, settings):
 
     all_rows = itertools.chain(sample_rows, rows_iter)
     while True:
+        if progress and progress.is_cancelled():
+            raise SilIngestionCancelled("Ingestion cancelled by user.")
         batch = list(itertools.islice(all_rows, batch_size))
         if not batch:
             break
         converted_batch = [_convert_row(row, col_types, col_count) for row in batch]
         cursor.executemany(insert_sql, converted_batch)
+        if stats is not None:
+            stats["rows"] = int(stats.get("rows") or 0) + len(converted_batch)
+            total_rows = stats["rows"]
+        else:
+            total_rows = None
+        if progress:
+            pct = stream.progress_pct() if (stream is not None and hasattr(stream, "progress_pct")) else None
+            progress.update(table=table_name, rows=total_rows, pct=pct)
 
     return True
 
 
-def _iter_sil_section_rows(initial_tail, text_stream, expected_col_count, pushback):
+def _iter_sil_section_rows(initial_tail, text_stream, expected_col_count, pushback, progress=None):
     """Streams SIL tuple rows from text_stream until the next directive or EOF."""
     directive_re = re.compile(r'^\s*(@|CREATE\s+VIEW\b)', re.IGNORECASE)
     buf = [initial_tail] if initial_tail else []
     line_count = 0
 
     for line in text_stream:
+        if progress and progress.is_cancelled():
+            raise SilIngestionCancelled("Ingestion cancelled by user.")
         if directive_re.match(line):
             pushback.append(line)
             break
@@ -706,7 +2001,7 @@ def _iter_sil_section_rows(initial_tail, text_stream, expected_col_count, pushba
         yield from parse_sil_tuples("".join(buf), expected_col_count)
 
 
-def _ingest_sil_stream(conn, text_stream, settings):
+def _ingest_sil_stream(conn, text_stream, settings, progress=None, stats=None):
     cursor = conn.cursor()
     parsed = {}
 
@@ -726,12 +2021,16 @@ def _ingest_sil_stream(conn, text_stream, settings):
         return next(text_stream, None)
 
     while True:
+        if progress and progress.is_cancelled():
+            raise SilIngestionCancelled("Ingestion cancelled by user.")
         line = _next_line()
         if line is None:
             break
 
-        if not header_buf and "CREATE" not in line.upper():
-            continue
+        if not header_buf:
+            s_line = line.strip()
+            if s_line.startswith("--") or s_line.startswith("#") or "CREATE" not in line.upper():
+                continue
 
         header_buf.append(line)
         header_text = "".join(header_buf)
@@ -755,6 +2054,8 @@ def _ingest_sil_stream(conn, text_stream, settings):
             pre_buf = [tail]
             found_paren = False
             while True:
+                if progress and progress.is_cancelled():
+                    raise SilIngestionCancelled("Ingestion cancelled by user.")
                 nxt = _next_line()
                 if nxt is None:
                     break
@@ -769,8 +2070,10 @@ def _ingest_sil_stream(conn, text_stream, settings):
                 continue
             tail = "".join(pre_buf)
 
-        rows_iter = _iter_sil_section_rows(tail, text_stream, len(raw_cols), pushback)
-        if _create_and_populate_table(cursor, table_name, raw_cols, rows_iter, settings):
+        if progress:
+            progress.update(table=table_name)
+        rows_iter = _iter_sil_section_rows(tail, text_stream, len(raw_cols), pushback, progress=progress)
+        if _create_and_populate_table(cursor, table_name, raw_cols, rows_iter, settings, progress=progress, stream=text_stream, stats=stats):
             parsed[table_name] = raw_cols
             if multi_behavior == "first":
                 break
@@ -779,14 +2082,28 @@ def _ingest_sil_stream(conn, text_stream, settings):
     return parsed
 
 
-def _ingest_csv_stream(conn, text_stream, tab_name, settings):
+def _iter_csv_non_comment_lines(text_stream):
+    """Yields non-empty CSV lines from text_stream, skipping `#` and `--` comment lines."""
+    for line in text_stream:
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("--"):
+            continue
+        yield line
+
+
+def _ingest_csv_stream(conn, text_stream, tab_name, settings, progress=None, stats=None):
     if "Results." in tab_name:
-        base_name = re.sub(r'\s+Results\.(csv|md)$', '', tab_name, flags=re.IGNORECASE).strip()
+        base_name = re.sub(r'(?:^|\s+)Results\.(csv|tsv|md)$', '', tab_name, flags=re.IGNORECASE).strip()
         table_name = (base_name + "_SUB") if base_name else "DATA"
     else:
         table_name = "DATA"
 
-    reader = csv.reader(text_stream)
+    line_iter = _iter_csv_non_comment_lines(text_stream)
+    first_line = next(line_iter, None)
+    if first_line is None:
+        return {}
+    delim = "\t" if ("\t" in first_line and "," not in first_line) or "Results.tsv" in tab_name else ","
+    reader = csv.reader(itertools.chain([first_line], line_iter), delimiter=delim)
     header = next(reader, None)
     if not header:
         return {}
@@ -809,7 +2126,9 @@ def _ingest_csv_stream(conn, text_stream, tab_name, settings):
             final_name = cleaned
         cols.append(final_name.upper())
 
-    if not _create_and_populate_table(conn.cursor(), table_name, cols, reader, settings):
+    if progress:
+        progress.update(table=table_name)
+    if not _create_and_populate_table(conn.cursor(), table_name, cols, reader, settings, progress=progress, stream=text_stream, stats=stats):
         return {}
 
     conn.commit()
@@ -830,77 +2149,112 @@ class SilSqliteQueryCommand(sublime_plugin.TextCommand):
     def is_enabled(self):
         return is_sil_or_csv_view(self.view) and self.view.size() > 0
 
-    def run(self, edit):
+    def run(self, edit, initial_query=None, table_name=None, auto_run=False):
         sample = self.view.substr(sublime.Region(0, min(self.view.size(), 2048))).strip()
         if not sample:
             sublime.status_message("Rapscallion Tools: SIL - Buffer is empty.")
             return
 
-        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
-        is_async = settings.get("async_ingestion", True)
+        override = None
+        if initial_query is not None or table_name is not None or auto_run:
+            override = {
+                "initial_query": initial_query,
+                "table_name": table_name,
+                "auto_run": bool(auto_run),
+            }
 
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+
+        # Fast-path: if already cached and up-to-date, open the query panel immediately (0 ms wait)
+        cached_session = get_cached_session(self.view, settings)
+        if cached_session is not None:
+            sublime.status_message("Rapscallion Tools: SIL - Using cached SQLite ingestion.")
+            self._handle_ready_session(cached_session, settings, override=override)
+            return
+
+        is_async = settings.get("async_ingestion", True)
         progress = SilProgressIndicator(self.view, "Ingesting SIL Data")
         progress.start()
 
         if is_async:
             threading.Thread(
                 target=self._run_ingestion_thread,
-                args=(settings, progress),
+                args=(settings, progress, override),
                 daemon=True
             ).start()
         else:
-            self._run_ingestion_thread(settings, progress)
+            self._run_ingestion_thread(settings, progress, override)
 
-    def _run_ingestion_thread(self, settings, progress):
-        conn = None
+    def _run_ingestion_thread(self, settings, progress, override=None):
+        session = None
         try:
-            conn, parsed_tables, _ = ingest_view_data(self.view, settings, progress)
+            session, was_cached = acquire_or_ingest_session(self.view, settings, progress)
 
-            if not parsed_tables:
-                if conn:
-                    conn.close()
+            if not session or not session.get("tables"):
+                release_session(session)
                 sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid tables or rows parsed."), 0)
                 return
 
-            sublime.set_timeout(lambda: progress.stop(), 0)
+            msg = "Rapscallion Tools: SIL - Using cached SQLite ingestion." if was_cached else ""
+            summary = "" if was_cached else _format_progress_summary(session, progress.elapsed_seconds())
+            sublime.set_timeout(lambda: progress.stop(msg, summary=summary), 0)
+            self._handle_ready_session(session, settings, override=override)
 
-            ACTIVE_COMPLETIONS["tables"] = list(parsed_tables.keys())
-
-            multi_behavior = settings.get("multi_table_behavior", "prompt")
-            table_names = list(parsed_tables.keys())
-
-            if len(table_names) > 1 and multi_behavior == "prompt":
-                sublime.set_timeout(
-                    lambda: self.view.window().show_quick_panel(
-                        table_names,
-                        lambda idx: self._on_table_selected(idx, conn, parsed_tables, table_names)
-                    ),
-                    0
-                )
-            else:
-                primary_table = table_names[0]
-                self._dispatch_query_panel(conn, primary_table, parsed_tables[primary_table])
-
+        except SilIngestionCancelled:
+            release_session(session)
+            sublime.set_timeout(
+                lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                0,
+            )
         except Exception as e:
-            self.safe_close(conn)
+            release_session(session)
             err_msg = str(e)
-            sublime.set_timeout(lambda: progress.stop(), 0)
+            sublime.set_timeout(lambda: progress.stop(error=True), 0)
             sublime.set_timeout(lambda: sublime.error_message(f"Ingestion Failed:\n{err_msg}"), 0)
 
-    def _on_table_selected(self, idx, conn, parsed_tables, table_names):
+    def _handle_ready_session(self, session, settings, override=None):
+        parsed_tables = session["tables"]
+        ACTIVE_COMPLETIONS["tables"] = list(parsed_tables.keys())
+        ACTIVE_COMPLETIONS["column_types"] = _get_session_column_types(session)
+
+        multi_behavior = settings.get("multi_table_behavior", "prompt")
+        table_names = list(parsed_tables.keys())
+
+        forced_table = override.get("table_name") if override else None
+        if forced_table and forced_table in parsed_tables:
+            self._dispatch_query_panel(session, forced_table, parsed_tables[forced_table], override=override)
+        elif len(table_names) > 1 and multi_behavior == "prompt":
+            sublime.set_timeout(
+                lambda: self.view.window().show_quick_panel(
+                    table_names,
+                    lambda idx: self._on_table_selected(idx, session, parsed_tables, table_names, override=override)
+                ),
+                0
+            )
+        else:
+            primary_table = table_names[0]
+            self._dispatch_query_panel(session, primary_table, parsed_tables[primary_table], override=override)
+
+    def _on_table_selected(self, idx, session, parsed_tables, table_names, override=None):
         if idx == -1:
-            self.safe_close(conn)
+            release_session(session)
             return
         table_name = table_names[idx]
-        self._dispatch_query_panel(conn, table_name, parsed_tables[table_name])
+        self._dispatch_query_panel(session, table_name, parsed_tables[table_name], override=override)
 
-    def _dispatch_query_panel(self, conn, table_name, columns):
+    def _dispatch_query_panel(self, session, table_name, columns, override=None):
         ACTIVE_COMPLETIONS["columns"] = columns
         ACTIVE_COMPLETIONS["table"] = table_name
+        ACTIVE_COMPLETIONS["column_types"] = _get_session_column_types(session)
 
         settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
-        if SilSqliteQueryCommand.last_query and SilSqliteQueryCommand.last_table == table_name:
-            initial_query = SilSqliteQueryCommand.last_query
+        override_sql = override.get("initial_query") if override else None
+        auto_run = bool(override and override.get("auto_run"))
+
+        if override_sql:
+            initial_query = override_sql.strip()
+        elif SilSqliteQueryCommand.last_query and SilSqliteQueryCommand.last_table == table_name:
+            initial_query = " ".join(SilSqliteQueryCommand.last_query.split())
         else:
             template = settings.get("default_query_template", "SELECT * FROM {table}")
             cols_str = ", ".join(columns) if columns else "*"
@@ -909,85 +2263,722 @@ class SilSqliteQueryCommand(sublime_plugin.TextCommand):
                 .replace("{table}", format_sql_identifier(table_name))
                 .replace("{columns}", cols_str)
             )
-        initial_query = " ".join(initial_query.split())
+            initial_query = " ".join(initial_query.split())
 
         def _do_prompt():
             try:
-                self.prompt_query(conn, table_name, initial_query)
+                self.prompt_query(session, table_name, initial_query, auto_run=auto_run)
             except Exception as e:
-                self.safe_close(conn)
+                release_session(session)
                 print(f"[Rapscallion Tools: SIL] Failed to open query input panel: {e}")
 
         sublime.set_timeout(_do_prompt, 0)
 
-    def prompt_query(self, conn, table_name, query_text):
+    def prompt_query(self, session, table_name, query_text, auto_run=False):
         window = self.view.window() or sublime.active_window()
         if not window:
-            self.safe_close(conn)
+            release_session(session)
             return
 
-        panel = window.show_input_panel(
-            f"SQL Query [{table_name}]:",
-            query_text,
-            lambda q: self.execute_sql(conn, table_name, q),
-            None,
-            lambda: self.safe_close(conn)
-        )
+        _ensure_query_store_loaded()
+        win_id = window.id()
+        old_state = QUERY_BAR_STATE.get(win_id)
+        if old_state and old_state.get("session") is not None and old_state.get("session") is not session:
+            release_session(old_state.get("session"))
 
+        panel = window.create_output_panel(QUERY_BAR_PANEL_NAME)
         if not panel:
-            self.safe_close(conn)
+            release_session(session)
             return
 
+        panel.set_read_only(False)
         p_settings = panel.settings()
         p_settings.set("is_sil_sql_panel", True)
+        p_settings.set("is_sil_query_bar", True)
+        p_settings.set("sil_source_view_id", self.view.id())
+        p_settings.set("sil_table_name", table_name)
         p_settings.set("auto_complete", True)
         p_settings.set("auto_complete_use_history", False)
         p_settings.set("auto_complete_commit_on_tab", True)
         p_settings.set("auto_complete_selector", "source")
         p_settings.set("word_wrap", False)
+        p_settings.set("gutter", False)
+        p_settings.set("line_numbers", False)
+        p_settings.set("sil_suppress_autocomplete_once", True)
 
-        try:
-            panel.assign_syntax("Packages/SQL/SQL.sublime-syntax")
-        except Exception:
-            pass
+        _assign_sil_sql_syntax(panel)
 
-        panel.sel().clear()
-        panel.sel().add(sublime.Region(panel.size(), panel.size()))
+        panel.run_command("sil_replace_buffer_content", {"content": "\n" + query_text, "cursor_to_end": True})
 
-    def safe_close(self, conn):
-        try:
-            if conn:
-                conn.close()
-        except Exception:
-            pass
+        QUERY_BAR_STATE[win_id] = {
+            "source_view_id": self.view.id(),
+            "table_name": table_name,
+            "session": session,
+            "history_idx": -1,
+            "draft_query": query_text,
+            "last_status": "",
+            "is_error": False,
+            "was_truncated": False,
+            "running": False,
+            "running_conn": None,
+        }
 
-    def execute_sql(self, conn, table_name, query):
-        if not query.strip():
-            self.safe_close(conn)
+        _render_query_bar_toolbar(window, panel, table_name)
+        window.run_command("show_panel", {"panel": f"output.{QUERY_BAR_PANEL_NAME}"})
+        window.focus_view(panel)
+
+        if auto_run:
+            panel.run_command("sil_execute_query_bar")
+
+
+def _has_query_bar_header(panel):
+    """Return True if the query bar buffer has its reserved Line 0 header newline."""
+    return bool(panel and panel.size() > 0 and panel.substr(sublime.Region(0, 1)) == "\n")
+
+
+def _get_query_bar_sql(panel):
+    """Return the SQL text from the query bar, excluding the reserved Line 0 header newline."""
+    if not panel:
+        return ""
+    if _has_query_bar_header(panel):
+        return panel.substr(sublime.Region(1, panel.size()))
+    return panel.substr(sublime.Region(0, panel.size()))
+
+
+class SilQueryBarSelectAllCommand(sublime_plugin.TextCommand):
+    """Selects all SQL text in the query bar while excluding the reserved header line."""
+
+    def is_visible(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def is_enabled(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def run(self, edit):
+        start = 1 if _has_query_bar_header(self.view) else 0
+        self.view.sel().clear()
+        self.view.sel().add(sublime.Region(start, self.view.size()))
+
+
+class SilQueryBarEnsureHeaderCommand(sublime_plugin.TextCommand):
+    """Restores the reserved Line 0 header newline and re-renders the pinned toolbar if removed."""
+
+    def is_visible(self):
+        return False
+
+    def is_enabled(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def run(self, edit):
+        if self.view.settings().get("sil_healing_header"):
             return
-
-        start_time = time.time()
-        record_query_history(query)
-        SilSqliteQueryCommand.last_query = query
-        SilSqliteQueryCommand.last_table = table_name
-
+        self.view.settings().set("sil_healing_header", True)
         try:
-            cursor = conn.cursor()
-            cursor.execute(query)
-            rows = cursor.fetchall()
-            headers = [desc[0] for desc in cursor.description] if cursor.description else []
-            self.safe_close(conn)
-        except Exception as e:
-            sublime.error_message(f"SQL Syntax/Execution Error:\n{e}")
-            sublime.set_timeout(lambda: self.prompt_query(conn, table_name, query), 50)
-            return
+            if not _has_query_bar_header(self.view):
+                self.view.settings().set("sil_suppress_autocomplete_once", True)
+                self.view.insert(edit, 0, "\n")
 
-        elapsed = round((time.time() - start_time) * 1000, 1)
-        window = self.view.window() or sublime.active_window()
+            sel = self.view.sel()
+            if sel and any(r.a == 0 or r.b == 0 for r in sel):
+                clamped = [sublime.Region(max(1, r.a), max(1, r.b)) for r in sel]
+                sel.clear()
+                for r in clamped:
+                    sel.add(r)
+
+            window = self.view.window() or sublime.active_window()
+            if window and window.is_valid():
+                st = QUERY_BAR_STATE.get(window.id(), {})
+                table_name = st.get("table_name") or self.view.settings().get("sil_table_name", "DATA")
+                _render_query_bar_toolbar(
+                    window,
+                    self.view,
+                    table_name,
+                    status_text=st.get("last_status", ""),
+                    is_error=st.get("is_error", False),
+                    was_truncated=st.get("was_truncated", False),
+                )
+        finally:
+            self.view.settings().erase("sil_healing_header")
+
+
+def _render_query_bar_toolbar(window, panel, table_name, status_text="", is_error=False, is_running=False, was_truncated=None):
+    """Renders the compact inline toolbar and live execution feedback pinned at the top of the query bar."""
+    if not panel or not panel.is_valid():
+        return
+
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    st = QUERY_BAR_STATE.get(window.id(), {}) if window else {}
+    is_truncated = bool(st.get("was_truncated", False)) if was_truncated is None else bool(was_truncated)
+    reuse_on = bool(settings.get("reuse_results_tab", True))
+    reuse_label = "ON" if reuse_on else "OFF"
+    fmt_label = str(settings.get("default_result_format", "csv") or "csv").strip().upper()
+    if fmt_label == "MARKDOWN":
+        fmt_label = "MD"
+    max_label = _format_max_rows_label(settings.get("max_result_rows", 50000))
+    safe_table = html.escape(str(table_name or "DATA"))
+
+    sep = '<span class="sep">&nbsp;&nbsp;|&nbsp;&nbsp;</span>'
+
+    if is_running:
+        controls_html = (
+            '<span class="status-warn">⏳ Running...</span>'
+            + sep
+            + '<a class="btn-close" href="action:cancel_query">⏹ Cancel</a>'
+        )
+    else:
+        status_html = ""
+        if status_text:
+            if is_error:
+                status_cls = "status-err"
+            elif is_truncated or "Truncated" in status_text or "cancelled" in status_text:
+                status_cls = "status-warn"
+            else:
+                status_cls = "status-ok"
+            status_html = f'<span class="{status_cls}">{html.escape(status_text)}</span>'
+            if is_truncated and not is_error:
+                status_html += (
+                    '&nbsp;&nbsp;<a class="btn-act" href="action:fetch_all">[Fetch All]</a>'
+                    '&nbsp;<a class="btn-toggle" href="action:set_max_rows">[Change Max…]</a>'
+                )
+
+        controls = [
+            '<a class="btn-run" href="action:run">▶ Run</a>',
+            '<a class="btn-act" href="action:pick_col">⊞ Cols</a>',
+            '<a class="btn-act" href="action:save_query">★ Save</a>',
+            f'<a class="btn-toggle" href="action:select_format">Fmt: {html.escape(fmt_label)}</a>',
+            f'<a class="btn-toggle" href="action:set_max_rows">Max: {html.escape(max_label)}</a>',
+            f'<a class="btn-toggle" href="action:toggle_reuse">↺ Reuse: {reuse_label}</a>',
+            '<a class="btn-close" href="action:close">✕ Esc</a>',
+            '<span class="hint">↑↓ Hist • Ctrl/Shift+Enter NL</span>',
+        ]
+        if status_html:
+            controls.append(status_html)
+        controls_html = sep.join(controls)
+
+    toolbar_html = f"""
+    <body id="sil-query-bar-toolbar">
+        <style>
+            div.bar {{
+                padding: 3px 8px;
+                background-color: color(var(--background) blend(var(--foreground) 88%));
+                border-bottom: 1px solid color(var(--foreground) alpha(0.18));
+                font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+                font-size: 11px;
+            }}
+            span.badge {{
+                font-weight: bold;
+                color: var(--foreground);
+            }}
+            span.sep {{
+                color: color(var(--foreground) alpha(0.35));
+            }}
+            a.btn-run {{
+                color: var(--bluish);
+                text-decoration: none;
+                font-weight: bold;
+            }}
+            a.btn-act {{
+                color: var(--cyanish, var(--bluish));
+                text-decoration: none;
+                font-weight: bold;
+            }}
+            a.btn-toggle {{
+                color: var(--yellowish);
+                text-decoration: none;
+                font-weight: bold;
+            }}
+            a.btn-close {{
+                color: var(--redish);
+                text-decoration: none;
+                font-weight: bold;
+            }}
+            span.hint {{
+                color: color(var(--foreground) alpha(0.55));
+            }}
+            span.status-ok {{
+                color: var(--greenish);
+                font-weight: bold;
+            }}
+            span.status-warn {{
+                color: var(--yellowish);
+                font-weight: bold;
+            }}
+            span.status-err {{
+                color: var(--redish);
+                font-weight: bold;
+            }}
+        </style>
+        <div class="bar">
+            <span class="badge">SQL [{safe_table}]</span>{sep}{controls_html}
+        </div>
+    </body>
+    """
+
+    def _on_navigate(href):
+        try:
+            if href == "action:run" and panel.is_valid():
+                panel.run_command("sil_execute_query_bar")
+            elif href == "action:cancel_query" and panel.is_valid():
+                panel.run_command("sil_cancel_query")
+            elif href == "action:pick_col" and panel.is_valid():
+                panel.run_command("sil_query_bar_pick_column")
+            elif href == "action:save_query" and panel.is_valid():
+                panel.run_command("sil_save_query")
+            elif href == "action:select_format" and panel.is_valid():
+                panel.run_command("sil_select_result_format")
+            elif href == "action:set_max_rows" and panel.is_valid():
+                panel.run_command("sil_set_max_result_rows")
+            elif href == "action:fetch_all" and panel.is_valid():
+                panel.run_command("sil_execute_query_bar", {"max_rows_override": 0})
+            elif href == "action:toggle_reuse" and panel.is_valid():
+                panel.run_command("sil_toggle_reuse_results_tab")
+                if window and window.is_valid():
+                    window.focus_view(panel)
+            elif href == "action:close" and window and window.is_valid():
+                window.run_command("hide_panel", {"cancel": True})
+        except Exception as nav_err:
+            print(f"[RapscallionSILTools] Error in toolbar navigation: {nav_err}")
+
+    p_set = sublime.PhantomSet(panel, "sil_query_bar_toolbar")
+    p_set.update([
+        sublime.Phantom(sublime.Region(0, 0), toolbar_html, sublime.LAYOUT_INLINE, _on_navigate)
+    ])
+    QUERY_BAR_PHANTOMS[panel.id()] = p_set
+
+
+class SilExecuteQueryBarCommand(sublime_plugin.TextCommand):
+    """Executes SQL from the persistent Alt+Q query bar without closing it."""
+
+    def is_visible(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def is_enabled(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def run(self, edit, max_rows_override=None):
+        panel = self.view
+        window = panel.window() or sublime.active_window()
         if not window:
             return
 
-        export_query_results(window, table_name, headers, rows, elapsed)
+        win_id = window.id()
+        source_id = panel.settings().get("sil_source_view_id")
+        table_name = panel.settings().get("sil_table_name", "DATA")
+
+        state = QUERY_BAR_STATE.setdefault(win_id, {
+            "source_view_id": source_id,
+            "table_name": table_name,
+            "session": None,
+            "history_idx": -1,
+            "draft_query": "",
+            "last_status": "",
+            "is_error": False,
+            "was_truncated": False,
+            "running": False,
+            "running_conn": None,
+        })
+
+        query = _get_query_bar_sql(panel).strip()
+        if not query:
+            err_msg = "Query is empty."
+            state["last_status"] = err_msg
+            state["is_error"] = True
+            state["was_truncated"] = False
+            _render_query_bar_toolbar(
+                window, panel, table_name, status_text=err_msg, is_error=True, was_truncated=False
+            )
+            return
+
+        state["history_idx"] = -1
+        state["draft_query"] = query
+
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        progress = SilProgressIndicator(panel, "Executing SQL")
+        progress.start()
+
+        threading.Thread(
+            target=self._execute_query_worker,
+            args=(window, panel, source_id, table_name, query, settings, progress, max_rows_override),
+            daemon=True,
+        ).start()
+
+    def _execute_query_worker(self, window, panel, source_id, table_name, query, settings, progress, max_rows_override=None):
+        win_id = window.id()
+        state = QUERY_BAR_STATE.setdefault(win_id, {
+            "source_view_id": source_id,
+            "table_name": table_name,
+            "session": None,
+            "history_idx": -1,
+            "draft_query": query,
+            "last_status": "",
+            "is_error": False,
+            "was_truncated": False,
+            "running": False,
+            "running_conn": None,
+        })
+
+        try:
+            source_view = None
+            for w in sublime.windows():
+                for v in w.views():
+                    if v.id() == source_id:
+                        source_view = v
+                        break
+                if source_view:
+                    break
+
+            sess = state.get("session")
+            use_existing = False
+            if sess and _is_conn_alive(sess.get("conn")):
+                if source_view and source_view.is_valid():
+                    cc_ok = sess.get("change_count") == source_view.change_count()
+                    if settings.get("cache_sqlite_ingestion", True):
+                        sig_ok = (
+                            sess.get("disk_sig") == _get_view_disk_sig(source_view)
+                            and sess.get("settings_sig") == _get_settings_sig(settings)
+                        )
+                        use_existing = cc_ok and sig_ok
+                    else:
+                        use_existing = cc_ok
+                else:
+                    use_existing = True
+
+            if not use_existing:
+                if not source_view or not source_view.is_valid():
+                    def _on_closed():
+                        progress.stop("Rapscallion Tools: SIL - Source SIL/CSV file closed.")
+                        state["last_status"] = "Source SIL/CSV file closed."
+                        state["is_error"] = True
+                        state["was_truncated"] = False
+                        _render_query_bar_toolbar(
+                            window, panel, table_name,
+                            status_text="Source SIL/CSV file closed.",
+                            is_error=True,
+                            was_truncated=False,
+                        )
+                    sublime.set_timeout(_on_closed, 0)
+                    return
+
+                if sess is not None:
+                    release_session(sess)
+                sess, _ = acquire_or_ingest_session(source_view, settings, progress)
+                if not sess or not sess.get("conn"):
+                    release_session(sess)
+                    def _on_ingest_fail():
+                        progress.stop("Rapscallion Tools: SIL - Re-ingestion failed.")
+                        state["last_status"] = "Re-ingestion failed."
+                        state["is_error"] = True
+                        state["was_truncated"] = False
+                        _render_query_bar_toolbar(
+                            window, panel, table_name,
+                            status_text="Re-ingestion failed.",
+                            is_error=True,
+                            was_truncated=False,
+                        )
+                    sublime.set_timeout(_on_ingest_fail, 0)
+                    return
+                state["session"] = sess
+
+            conn = sess["conn"]
+            q_lock = sess.get("query_lock")
+
+            record_query_history(query)
+            SilSqliteQueryCommand.last_query = query
+            SilSqliteQueryCommand.last_table = table_name
+
+            state["running"] = True
+            state["running_conn"] = conn
+            sublime.set_timeout(
+                lambda: _render_query_bar_toolbar(window, panel, table_name, is_running=True),
+                0,
+            )
+
+            start_time = time.time()
+            try:
+                headers, rows, was_truncated = _execute_bounded_query(
+                    conn,
+                    q_lock,
+                    query,
+                    settings,
+                    max_rows_override=max_rows_override,
+                    commit_mutating=True,
+                )
+            finally:
+                state["running"] = False
+                state["running_conn"] = None
+
+            elapsed = round((time.time() - start_time) * 1000, 1)
+            keep_open = bool(settings.get("keep_query_panel_open", True))
+
+            def _on_success():
+                progress.stop()
+                if not window.is_valid():
+                    release_session(sess)
+                    return
+                export_query_results(
+                    window, table_name, headers, rows, elapsed,
+                    query=query, source_view_id=source_id, truncated=was_truncated,
+                )
+                trunc_msg = f" (Truncated at {len(rows):,})" if was_truncated else ""
+                status_text = f"✓ {len(rows):,} row(s) in {elapsed} ms{trunc_msg}"
+                state["last_status"] = status_text
+                state["is_error"] = False
+                state["was_truncated"] = bool(was_truncated)
+                if keep_open:
+                    _render_query_bar_toolbar(
+                        window,
+                        panel,
+                        table_name,
+                        status_text=status_text,
+                        is_error=False,
+                        was_truncated=was_truncated,
+                    )
+                    window.run_command("show_panel", {"panel": f"output.{QUERY_BAR_PANEL_NAME}"})
+                    if panel.is_valid():
+                        window.focus_view(panel)
+                else:
+                    release_session(sess)
+                    state["session"] = None
+                    window.run_command("hide_panel", {"cancel": True})
+
+            sublime.set_timeout(_on_success, 0)
+        except SilIngestionCancelled:
+            def _on_ingest_cancelled():
+                progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True)
+                state["last_status"] = "⏹ Ingestion cancelled."
+                state["is_error"] = False
+                state["was_truncated"] = False
+                if window.is_valid():
+                    _render_query_bar_toolbar(
+                        window, panel, table_name,
+                        status_text="⏹ Ingestion cancelled.", is_error=False, was_truncated=False,
+                    )
+                    window.run_command("show_panel", {"panel": f"output.{QUERY_BAR_PANEL_NAME}"})
+                    if panel.is_valid():
+                        window.focus_view(panel)
+            sublime.set_timeout(_on_ingest_cancelled, 0)
+        except sqlite3.OperationalError as oe:
+            if "interrupted" in str(oe).lower():
+                def _on_cancelled():
+                    progress.stop("Rapscallion Tools: SIL - Query cancelled.")
+                    state["last_status"] = "⏹ Query cancelled."
+                    state["is_error"] = False
+                    state["was_truncated"] = False
+                    if window.is_valid():
+                        _render_query_bar_toolbar(
+                            window, panel, table_name,
+                            status_text="⏹ Query cancelled.", is_error=False, was_truncated=False,
+                        )
+                        window.run_command("show_panel", {"panel": f"output.{QUERY_BAR_PANEL_NAME}"})
+                        if panel.is_valid():
+                            window.focus_view(panel)
+                sublime.set_timeout(_on_cancelled, 0)
+                return
+            err_lines = str(oe).splitlines()
+            err_short = (err_lines[0] if err_lines else "SQL Error")[:140]
+            err_status = f"⚠ {err_short}"
+
+            def _on_op_error():
+                progress.stop()
+                state["last_status"] = err_status
+                state["is_error"] = True
+                state["was_truncated"] = False
+                if window.is_valid():
+                    _render_query_bar_toolbar(
+                        window, panel, table_name, status_text=err_status, is_error=True, was_truncated=False
+                    )
+                    sublime.status_message(f"Rapscallion Tools: SIL SQL Error - {err_short}")
+                    window.run_command("show_panel", {"panel": f"output.{QUERY_BAR_PANEL_NAME}"})
+                    if panel.is_valid():
+                        window.focus_view(panel)
+
+            sublime.set_timeout(_on_op_error, 0)
+        except Exception as e:
+            err_lines = str(e).splitlines()
+            err_short = (err_lines[0] if err_lines else "SQL Error")[:140]
+            err_status = f"⚠ {err_short}"
+
+            def _on_error():
+                progress.stop()
+                state["last_status"] = err_status
+                state["is_error"] = True
+                state["was_truncated"] = False
+                if window.is_valid():
+                    _render_query_bar_toolbar(
+                        window, panel, table_name, status_text=err_status, is_error=True, was_truncated=False
+                    )
+                    sublime.status_message(f"Rapscallion Tools: SIL SQL Error - {err_short}")
+                    window.run_command("show_panel", {"panel": f"output.{QUERY_BAR_PANEL_NAME}"})
+                    if panel.is_valid():
+                        window.focus_view(panel)
+
+            sublime.set_timeout(_on_error, 0)
+
+
+class SilCancelQueryCommand(sublime_plugin.TextCommand):
+    """Cancels an actively executing SQLite query via conn.interrupt()."""
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        window = self.view.window() if self.view else sublime.active_window()
+        if not window:
+            return False
+        st = QUERY_BAR_STATE.get(window.id(), {})
+        return bool(st.get("running") and st.get("running_conn"))
+
+    def run(self, edit):
+        window = (self.view.window() if self.view else None) or sublime.active_window()
+        if not window:
+            return
+        st = QUERY_BAR_STATE.get(window.id(), {})
+        conn = st.get("running_conn")
+        if conn is not None:
+            try:
+                conn.interrupt()
+                sublime.status_message("Rapscallion Tools: SIL - Cancelling running query...")
+            except Exception as e:
+                print(f"[RapscallionSILTools] Failed to interrupt query: {e}")
+
+
+class SilQueryBarPickColumnCommand(sublime_plugin.TextCommand):
+    """Opens a searchable column & type picker for the active Alt+Q query bar and inserts at cursor."""
+
+    def is_visible(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def is_enabled(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def run(self, edit):
+        panel = self.view
+        window = panel.window() or sublime.active_window()
+        if not window:
+            return
+
+        source_id = panel.settings().get("sil_source_view_id")
+        active_tbl = panel.settings().get("sil_table_name", "DATA")
+
+        session = None
+        if source_id is not None:
+            with _CACHE_LOCK:
+                cand = SIL_DB_CACHE.get(source_id)
+                if cand and cand.get("tables"):
+                    session = cand
+        if not session:
+            st = QUERY_BAR_STATE.get(window.id(), {})
+            session = st.get("session")
+
+        items = []
+        insert_vals = []
+        if session and session.get("tables"):
+            tables_map = session["tables"]
+            col_types = _get_session_column_types(session)
+            primary = active_tbl if active_tbl in tables_map else list(tables_map.keys())[0]
+            for c in tables_map.get(primary, []):
+                ctype = col_types.get(primary, {}).get(c, "TEXT")
+                items.append([c, f"{primary} • {ctype}"])
+                insert_vals.append(format_sql_identifier(c))
+            for other_t, cols in tables_map.items():
+                if other_t == primary:
+                    continue
+                for c in cols:
+                    ctype = col_types.get(other_t, {}).get(c, "TEXT")
+                    items.append([f"{other_t}.{c}", f"{other_t} • {ctype}"])
+                    insert_vals.append(f"{format_sql_identifier(other_t)}.{format_sql_identifier(c)}")
+        else:
+            for c in ACTIVE_COMPLETIONS.get("columns", []):
+                items.append([c, f"{active_tbl} • Column"])
+                insert_vals.append(format_sql_identifier(c))
+
+        if not items:
+            sublime.status_message("Rapscallion Tools: SIL - No schema columns available.")
+            return
+
+        def _on_pick(idx):
+            if idx != -1 and panel.is_valid():
+                panel.run_command("insert", {"characters": insert_vals[idx]})
+            if window.is_valid() and panel.is_valid():
+                window.focus_view(panel)
+
+        window.show_quick_panel(items, _on_pick, flags=sublime.MONOSPACE_FONT)
+
+
+class SilQueryBarHistoryCommand(sublime_plugin.TextCommand):
+    """Cycles through QUERY_HISTORY in the Alt+Q query bar on Up/Down."""
+
+    def is_visible(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def is_enabled(self):
+        return bool(self.view.settings().get("is_sil_query_bar", False))
+
+    def run(self, edit, direction="prev"):
+        sel = self.view.sel()
+        if not sel:
+            return
+
+        has_hdr = _has_query_bar_header(self.view)
+        first_sql_row = 1 if has_hdr else 0
+        cur_row, _ = self.view.rowcol(sel[0].b)
+        last_row, _ = self.view.rowcol(self.view.size())
+        if direction == "prev" and cur_row > first_sql_row:
+            self.view.run_command("move", {"by": "lines", "forward": False})
+            return
+        if direction == "next" and cur_row < last_row:
+            self.view.run_command("move", {"by": "lines", "forward": True})
+            return
+
+        if not QUERY_HISTORY:
+            return
+
+        window = self.view.window() or sublime.active_window()
+        if not window:
+            return
+        win_id = window.id()
+        state = QUERY_BAR_STATE.setdefault(win_id, {
+            "source_view_id": self.view.settings().get("sil_source_view_id"),
+            "table_name": self.view.settings().get("sil_table_name", "DATA"),
+            "session": None,
+            "history_idx": -1,
+            "draft_query": "",
+            "last_status": "",
+            "is_error": False,
+        })
+
+        idx = state.get("history_idx", -1)
+        current_text = _get_query_bar_sql(self.view)
+
+        if direction == "prev":
+            if idx == -1:
+                state["draft_query"] = current_text
+                new_idx = 1 if (current_text.strip() == QUERY_HISTORY[0] and len(QUERY_HISTORY) > 1) else 0
+            elif idx + 1 < len(QUERY_HISTORY):
+                new_idx = idx + 1
+            else:
+                return
+            new_text = QUERY_HISTORY[new_idx]
+        else:
+            if idx == -1:
+                return
+            if idx > 0:
+                new_idx = idx - 1
+                new_text = QUERY_HISTORY[new_idx]
+            else:
+                new_idx = -1
+                new_text = state.get("draft_query", "")
+
+        state["history_idx"] = new_idx
+        self.view.settings().set("sil_suppress_autocomplete_once", True)
+        if has_hdr:
+            self.view.replace(edit, sublime.Region(1, self.view.size()), new_text)
+        else:
+            self.view.replace(edit, sublime.Region(0, self.view.size()), "\n" + new_text)
+        end_pt = self.view.size()
+        self.view.sel().clear()
+        self.view.sel().add(sublime.Region(end_pt, end_pt))
+        self.view.show(end_pt)
 
 
 # ==============================================================================
@@ -1003,7 +2994,7 @@ class SilColumnFrequencyCommand(sublime_plugin.TextCommand):
     def is_enabled(self):
         return is_sil_or_csv_view(self.view) and self.view.size() > 0
 
-    def run(self, edit):
+    def run(self, edit, column_name=None):
         view = self.view
         window = view.window() or sublime.active_window()
         if not window:
@@ -1012,17 +3003,17 @@ class SilColumnFrequencyCommand(sublime_plugin.TextCommand):
         sel = view.sel()
         pt = sel[0].b if sel else 0
 
-        target_col = None
+        target_col = column_name
         tab_name = view.name() or ""
         file_name = view.file_name() or ""
 
-        if parse_row_at_point:
+        if not target_col and parse_row_at_point:
             col_idx, field_name, _ = parse_row_at_point(view, pt)
             if field_name and not field_name.startswith("Col "):
                 target_col = field_name
 
         if not target_col and parse_csv_column_at_point:
-            if "Results." in tab_name or file_name.lower().endswith(".csv"):
+            if "Results." in tab_name or file_name.lower().endswith((".csv", ".tsv")):
                 c_idx, c_name = parse_csv_column_at_point(view, pt)
                 if c_name and not c_name.startswith("Col "):
                     target_col = c_name
@@ -1032,33 +3023,33 @@ class SilColumnFrequencyCommand(sublime_plugin.TextCommand):
         progress.start()
 
         def _do_analyze():
-            conn = None
+            session = None
             try:
-                conn, parsed_tables, is_sil = ingest_view_data(view, settings, progress)
-                if not parsed_tables:
-                    if conn:
-                        conn.close()
+                session, _ = acquire_or_ingest_session(view, settings, progress)
+                if not session or not session.get("tables"):
+                    release_session(session)
                     sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid data to analyze."), 0)
                     return
 
+                parsed_tables = session["tables"]
                 table_name = list(parsed_tables.keys())[0]
                 available_cols = parsed_tables[table_name]
 
-                sublime.set_timeout(lambda: progress.stop(), 0)
+                summary = _format_progress_summary(session, progress.elapsed_seconds())
+                sublime.set_timeout(lambda: progress.stop(summary=summary), 0)
 
                 if target_col and target_col.upper() in [c.upper() for c in available_cols]:
                     matched = [c for c in available_cols if c.upper() == target_col.upper()][0]
-                    self._execute_frequency(conn, table_name, matched)
+                    self._execute_frequency(session, table_name, matched)
                 else:
                     def _on_col_selected(idx):
                         if idx == -1:
-                            if conn:
-                                conn.close()
+                            release_session(session)
                             return
                         chosen = available_cols[idx]
                         threading.Thread(
                             target=self._execute_frequency,
-                            args=(conn, table_name, chosen),
+                            args=(session, table_name, chosen),
                             daemon=True
                         ).start()
 
@@ -1070,39 +3061,47 @@ class SilColumnFrequencyCommand(sublime_plugin.TextCommand):
                         ),
                         0
                     )
+            except SilIngestionCancelled:
+                release_session(session)
+                sublime.set_timeout(
+                    lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                    0,
+                )
             except Exception as e:
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+                release_session(session)
                 err_msg = str(e)
-                sublime.set_timeout(lambda: progress.stop(), 0)
+                sublime.set_timeout(lambda: progress.stop(error=True), 0)
                 sublime.set_timeout(lambda: sublime.error_message(f"Frequency Analysis Failed:\n{err_msg}"), 0)
 
         threading.Thread(target=_do_analyze, daemon=True).start()
 
-    def _execute_frequency(self, conn, table_name, column_name):
+    def _execute_frequency(self, session, table_name, column_name):
+        conn = session.get("conn") if session else None
+        q_lock = session.get("query_lock") if session else None
         try:
-            cursor = conn.cursor()
-            freq_query = f'''
-            SELECT
-                COALESCE("{column_name}", '(NULL)') AS "{column_name}",
-                COUNT(*) AS "Count",
-                ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM "{table_name}"), 2) AS "Percentage %"
-            FROM "{table_name}"
-            GROUP BY "{column_name}"
-            ORDER BY "Count" DESC;
-            '''
+            freq_query = (
+                f'SELECT COALESCE("{column_name}", \'(NULL)\') AS "{column_name}", '
+                f'COUNT(*) AS "Count", '
+                f'ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM "{table_name}"), 2) AS "Percentage %" '
+                f'FROM "{table_name}" '
+                f'GROUP BY "{column_name}" '
+                f'ORDER BY "Count" DESC;'
+            )
             start_time = time.time()
-            cursor.execute(freq_query)
-            rows = cursor.fetchall()
-            headers = [desc[0] for desc in cursor.description]
+            settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+            if q_lock:
+                with q_lock:
+                    cursor = conn.cursor()
+                    cursor.execute(freq_query)
+                    rows, was_truncated = _fetch_rows_bounded(cursor, settings)
+                    headers = [desc[0] for desc in cursor.description]
+            else:
+                cursor = conn.cursor()
+                cursor.execute(freq_query)
+                rows, was_truncated = _fetch_rows_bounded(cursor, settings)
+                headers = [desc[0] for desc in cursor.description]
 
-            cursor.execute(f'SELECT COUNT(*) FROM "{table_name}"')
-            total_records = cursor.fetchone()[0]
-
-            conn.close()
+            release_session(session)
             elapsed = round((time.time() - start_time) * 1000, 1)
 
             window = self.view.window() or sublime.active_window()
@@ -1116,15 +3115,15 @@ class SilColumnFrequencyCommand(sublime_plugin.TextCommand):
                     headers,
                     rows,
                     elapsed,
-                    query_name=f"{column_name} Frequency"
+                    query_name=f"{column_name} Frequency",
+                    query=freq_query,
+                    source_view_id=self.view.id(),
+                    truncated=was_truncated,
                 ),
                 0
             )
         except Exception as e:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            release_session(session)
             sublime.set_timeout(lambda: sublime.error_message(f"Query Error:\n{e}"), 0)
 
 
@@ -1155,16 +3154,26 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
         if get_header_fields:
             headers = get_header_fields(view, pt)
 
+        csv_header_reg = None
         if not headers:
-            # Check if CSV
-            first_line = view.substr(view.line(0))
-            try:
-                reader = csv.reader([first_line])
-                row = next(reader, None)
-                if row and len(row) > 1:
-                    headers = [c.strip() for c in row if c.strip()]
-            except Exception:
-                pass
+            # Check if CSV (skip leading # / -- comment lines)
+            pt_scan = 0
+            max_scan = min(view.size(), 16384)
+            while pt_scan < max_scan:
+                l_reg = view.line(pt_scan)
+                l_txt = view.substr(l_reg)
+                s_txt = l_txt.strip()
+                if s_txt and not s_txt.startswith("#") and not s_txt.startswith("--"):
+                    try:
+                        reader = csv.reader([l_txt])
+                        row = next(reader, None)
+                        if row and len(row) > 1:
+                            headers = [c.strip() for c in row if c.strip()]
+                            csv_header_reg = l_reg
+                    except Exception:
+                        pass
+                    break
+                pt_scan = l_reg.end() + 1
 
         if not headers:
             # Fallback search for first SELECT ... FROM
@@ -1182,17 +3191,29 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
         # 2. Inspect sample tokens from current line (or first data row)
         cur_line = view.line(pt)
         cur_line_text = view.substr(cur_line)
-        spans = extract_row_tokens(cur_line_text)
+        cur_stripped = cur_line_text.strip()
+        is_comment_line = cur_stripped.startswith("#") or cur_stripped.startswith("--")
+        spans = [] if is_comment_line else extract_row_tokens(cur_line_text)
 
         target_line = cur_line
-        if not spans or (not cur_line_text.lstrip().startswith('(') and len(spans) <= 1):
+        if not spans or (not cur_line_text.lstrip().startswith('(') and len(spans) <= 1) or (csv_header_reg and cur_line.begin() == csv_header_reg.begin()):
             # Locate first data row in buffer
             first_data = view.find(r'^\s*\(', 0)
             if first_data:
                 target_line = view.line(first_data.begin())
                 spans = extract_row_tokens(view.substr(target_line))
+            elif csv_header_reg and csv_header_reg.end() < view.size():
+                # First non-comment row after CSV header
+                pt_data = csv_header_reg.end() + 1
+                while pt_data < view.size():
+                    d_reg = view.line(pt_data)
+                    d_txt = view.substr(d_reg).strip()
+                    if d_txt and not d_txt.startswith("#") and not d_txt.startswith("--"):
+                        target_line = d_reg
+                        spans = extract_row_tokens(view.substr(target_line))
+                        break
+                    pt_data = d_reg.end() + 1
             elif view.line(0).end() < view.size():
-                # Second row for CSV
                 target_line = view.line(view.text_point(1, 0))
                 spans = extract_row_tokens(view.substr(target_line))
 
@@ -1272,70 +3293,46 @@ class SilOpenScratchpadCommand(sublime_plugin.TextCommand):
 
         # Fast-path: extract headers from the head of the buffer (< 50 ms even on 90 MB files)
         fast_headers = extract_headers_fast(view)
-        existing = SCRATCHPAD_SESSIONS.get(source_id)
+        cached_session = get_cached_session(view, settings)
 
-        if existing and existing.get("change_count") == current_cc:
-            ready_ev = existing.get("ready_event")
-            if existing.get("conn") is not None or (ready_ev and not ready_ev.is_set()):
-                tables = existing.get("tables") or fast_headers
-                if tables:
-                    self._open_scratchpad_view(window, source_id, tables)
-                    sublime.status_message("Rapscallion Tools: SIL - Reusing cached SQLite session.")
-                    return
+        if cached_session is not None:
+            tables = cached_session.get("tables") or fast_headers
+            if tables:
+                self._open_scratchpad_view(window, source_id, tables)
+                sublime.status_message("Rapscallion Tools: SIL - Reusing cached SQLite session.")
+                return
 
         if fast_headers:
             # Open the scratchpad immediately and pre-warm SQLite in the background
-            if existing and existing.get("conn"):
-                try:
-                    existing["conn"].close()
-                except Exception:
-                    pass
-
-            ready_event = threading.Event()
-            session = {
-                "conn": None,
-                "table_name": list(fast_headers.keys())[0],
-                "tables": fast_headers,
-                "source_view": view,
-                "change_count": current_cc,
-                "ready_event": ready_event,
-                "error": None,
-            }
-            SCRATCHPAD_SESSIONS[source_id] = session
             self._open_scratchpad_view(window, source_id, fast_headers)
 
             progress = SilProgressIndicator(view, "Indexing SIL Data in Background")
             progress.start()
 
             def _prewarm():
-                conn = None
                 try:
-                    conn, parsed_tables, _ = ingest_view_data(view, settings, progress)
-                    if not parsed_tables:
-                        if conn:
-                            conn.close()
-                        session["error"] = "No valid data found."
+                    session, _ = acquire_or_ingest_session(view, settings, progress)
+                    if not session or not session.get("tables"):
                         sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid data found."), 0)
                         return
-                    session["conn"] = conn
-                    session["tables"] = parsed_tables
-                    session["table_name"] = list(parsed_tables.keys())[0]
+                    parsed_tables = session["tables"]
                     ACTIVE_COMPLETIONS["columns"] = parsed_tables[session["table_name"]]
                     ACTIVE_COMPLETIONS["table"] = session["table_name"]
                     ACTIVE_COMPLETIONS["tables"] = list(parsed_tables.keys())
-                    sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - SQLite ready for Ctrl+Enter."), 0)
+                    summary = _format_progress_summary(session, progress.elapsed_seconds())
+                    sublime.set_timeout(
+                        lambda: progress.stop("Rapscallion Tools: SIL - SQLite ready for Ctrl+Enter.", summary=summary),
+                        0,
+                    )
+                except SilIngestionCancelled:
+                    sublime.set_timeout(
+                        lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                        0,
+                    )
                 except Exception as e:
-                    if conn:
-                        try:
-                            conn.close()
-                        except Exception:
-                            pass
-                    session["error"] = str(e)
                     err_msg = str(e)
-                    sublime.set_timeout(lambda: progress.stop(), 0)
+                    sublime.set_timeout(lambda: progress.stop(error=True), 0)
                     sublime.set_timeout(lambda: sublime.status_message(f"Rapscallion Tools: SIL - Background ingestion error: {err_msg}"), 0)
-                finally:
-                    ready_event.set()
 
             threading.Thread(target=_prewarm, daemon=True).start()
             return
@@ -1345,43 +3342,24 @@ class SilOpenScratchpadCommand(sublime_plugin.TextCommand):
         progress.start()
 
         def _do_open():
-            conn = None
             try:
-                conn, parsed_tables, _ = ingest_view_data(view, settings, progress)
-                if not parsed_tables:
-                    if conn:
-                        conn.close()
+                session, _ = acquire_or_ingest_session(view, settings, progress)
+                if not session or not session.get("tables"):
                     sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid data found."), 0)
                     return
 
-                sublime.set_timeout(lambda: progress.stop(), 0)
-
-                old_session = SCRATCHPAD_SESSIONS.get(source_id)
-                if old_session and old_session.get("conn"):
-                    try:
-                        old_session["conn"].close()
-                    except Exception:
-                        pass
-                ready_event = threading.Event()
-                ready_event.set()
-                SCRATCHPAD_SESSIONS[source_id] = {
-                    "conn": conn,
-                    "table_name": list(parsed_tables.keys())[0],
-                    "tables": parsed_tables,
-                    "source_view": view,
-                    "change_count": current_cc,
-                    "ready_event": ready_event,
-                    "error": None,
-                }
+                parsed_tables = session["tables"]
+                summary = _format_progress_summary(session, progress.elapsed_seconds())
+                sublime.set_timeout(lambda: progress.stop(summary=summary), 0)
                 sublime.set_timeout(lambda: self._open_scratchpad_view(window, source_id, parsed_tables), 0)
+            except SilIngestionCancelled:
+                sublime.set_timeout(
+                    lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                    0,
+                )
             except Exception as e:
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
                 err_msg = str(e)
-                sublime.set_timeout(lambda: progress.stop(), 0)
+                sublime.set_timeout(lambda: progress.stop(error=True), 0)
                 sublime.set_timeout(lambda: sublime.error_message(f"Scratchpad Error:\n{err_msg}"), 0)
 
         threading.Thread(target=_do_open, daemon=True).start()
@@ -1441,10 +3419,7 @@ class SilOpenScratchpadCommand(sublime_plugin.TextCommand):
                 panel.settings().set("auto_complete_commit_on_tab", True)
                 panel.settings().set("gutter", True)
                 panel.settings().set("line_numbers", True)
-                try:
-                    panel.assign_syntax("Packages/SQL/SQL.sublime-syntax")
-                except Exception:
-                    pass
+                _assign_sil_sql_syntax(panel)
                 panel.run_command("append", {"characters": initial_sql})
                 self._attach_panel_toolbar(window, panel, table_name)
 
@@ -1478,10 +3453,7 @@ class SilOpenScratchpadCommand(sublime_plugin.TextCommand):
         s_settings.set("auto_complete", True)
         s_settings.set("auto_complete_commit_on_tab", True)
 
-        try:
-            scratch.assign_syntax("Packages/SQL/SQL.sublime-syntax")
-        except Exception:
-            pass
+        _assign_sil_sql_syntax(scratch)
 
         scratch.run_command("append", {"characters": initial_sql})
         sublime.status_message(f"Rapscallion Tools: SIL - Opened scratchpad for '{table_name}'. Press Ctrl+Enter to run.")
@@ -1546,7 +3518,7 @@ class SilExecuteScratchpadCommand(sublime_plugin.TextCommand):
     def is_enabled(self):
         return self.view.settings().get("is_sil_scratchpad", False)
 
-    def run(self, edit):
+    def run(self, edit, max_rows_override=None):
         view = self.view
         window = view.window() or sublime.active_window()
         if not window:
@@ -1582,84 +3554,66 @@ class SilExecuteScratchpadCommand(sublime_plugin.TextCommand):
         progress.start()
 
         def _do_execute():
+            cur_session = None
             try:
-                cur_session = SCRATCHPAD_SESSIONS.get(source_id)
-                if cur_session and cur_session.get("ready_event"):
-                    cur_session["ready_event"].wait()
+                source_view = None
+                for w in sublime.windows():
+                    for v in w.views():
+                        if v.id() == source_id:
+                            source_view = v
+                            break
+                    if source_view:
+                        break
 
-                conn = cur_session.get("conn") if cur_session else None
-                is_conn_alive = False
-                if conn:
-                    try:
-                        conn.execute("SELECT 1")
-                        is_conn_alive = True
-                    except Exception:
-                        is_conn_alive = False
+                if not source_view or not source_view.is_valid():
+                    sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Source SIL/CSV file closed."), 0)
+                    return
 
-                # Check if source view was modified since last ingestion
-                source_view = cur_session.get("source_view") if cur_session else None
-                if source_view and source_view.is_valid():
-                    if cur_session and cur_session.get("change_count") != source_view.change_count():
-                        is_conn_alive = False
+                settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+                cur_session, _ = acquire_or_ingest_session(source_view, settings, progress)
+                if not cur_session or not cur_session.get("conn"):
+                    release_session(cur_session)
+                    sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Re-ingestion failed."), 0)
+                    return
 
-                if not is_conn_alive:
-                    if not source_view or not source_view.is_valid():
-                        source_view = None
-                        for w in sublime.windows():
-                            for v in w.views():
-                                if v.id() == source_id:
-                                    source_view = v
-                                    break
-                            if source_view:
-                                break
-                    if not source_view:
-                        sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Source SIL/CSV file closed."), 0)
-                        return
-
-                    if cur_session and cur_session.get("conn"):
-                        try:
-                            cur_session["conn"].close()
-                        except Exception:
-                            pass
-
-                    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
-                    conn, parsed_tables, _ = ingest_view_data(source_view, settings, progress)
-                    if not parsed_tables:
-                        if conn:
-                            conn.close()
-                        sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Re-ingestion failed."), 0)
-                        return
-                    ready_event = threading.Event()
-                    ready_event.set()
-                    SCRATCHPAD_SESSIONS[source_id] = {
-                        "conn": conn,
-                        "table_name": table_name,
-                        "tables": parsed_tables,
-                        "source_view": source_view,
-                        "change_count": source_view.change_count(),
-                        "ready_event": ready_event,
-                        "error": None,
-                    }
+                conn = cur_session["conn"]
+                q_lock = cur_session.get("query_lock")
 
                 record_query_history(query)
                 SilSqliteQueryCommand.last_query = query
                 SilSqliteQueryCommand.last_table = table_name
 
                 start_time = time.time()
-                cursor = conn.cursor()
-                cursor.execute(query)
-                rows = cursor.fetchall()
-                headers = [desc[0] for desc in cursor.description] if cursor.description else []
+                headers, rows, was_truncated = _execute_bounded_query(
+                    conn,
+                    q_lock,
+                    query,
+                    settings,
+                    max_rows_override=max_rows_override,
+                    commit_mutating=True,
+                )
+
+                release_session(cur_session)
                 elapsed = round((time.time() - start_time) * 1000, 1)
 
                 sublime.set_timeout(lambda: progress.stop(), 0)
                 sublime.set_timeout(
-                    lambda: export_query_results(window, table_name, headers, rows, elapsed),
+                    lambda: export_query_results(
+                        window, table_name, headers, rows, elapsed,
+                        query=query, source_view_id=source_id, truncated=was_truncated,
+                    ),
                     0
                 )
+            except SilIngestionCancelled:
+                release_session(cur_session)
+                sublime.set_timeout(
+                    lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                    0,
+                )
             except Exception as e:
+                release_session(cur_session)
                 err_msg = str(e)
-                sublime.set_timeout(lambda: progress.stop(), 0)
+                sublime.set_timeout(lambda: progress.stop(error=True), 0)
                 sublime.set_timeout(lambda: sublime.error_message(f"SQL Execution Error:\n{err_msg}"), 0)
 
         threading.Thread(target=_do_execute, daemon=True).start()
@@ -1689,45 +3643,61 @@ class SilQueryPresetsCommand(sublime_plugin.TextCommand):
         progress.start()
 
         def _do_prepare():
-            conn = None
+            session = None
             try:
-                conn, parsed_tables, _ = ingest_view_data(view, settings, progress)
-                if not parsed_tables:
-                    if conn:
-                        conn.close()
+                session, _ = acquire_or_ingest_session(view, settings, progress)
+                if not session or not session.get("tables"):
+                    release_session(session)
                     sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid data found."), 0)
                     return
 
+                _ensure_query_store_loaded()
+                parsed_tables = session["tables"]
                 table_name = list(parsed_tables.keys())[0]
                 available_cols = parsed_tables[table_name]
-                sublime.set_timeout(lambda: progress.stop(), 0)
+                summary = _format_progress_summary(session, progress.elapsed_seconds())
+                sublime.set_timeout(lambda: progress.stop(summary=summary), 0)
 
+                saved_snapshot = list(SAVED_QUERIES)
+                hist_snapshot = list(QUERY_HISTORY)
                 items = []
+                for entry in saved_snapshot:
+                    resolved_sql = entry["sql"].replace("{table}", format_sql_identifier(table_name))
+                    items.append([f"★ Saved: {entry['name']}", resolved_sql])
+
                 for label, sql_tmpl in PRESET_QUERIES:
                     items.append([f"Preset: {label}", sql_tmpl.replace('{table}', table_name)])
 
-                for q in QUERY_HISTORY:
+                for q in hist_snapshot:
                     items.append(["Recent Query", q])
+
+                saved_count = len(saved_snapshot)
+                preset_count = len(PRESET_QUERIES)
 
                 def _on_select(idx):
                     if idx == -1:
-                        if conn:
-                            conn.close()
+                        release_session(session)
                         return
 
-                    if idx < len(PRESET_QUERIES):
-                        label, tmpl = PRESET_QUERIES[idx]
+                    if idx < saved_count:
+                        sql = saved_snapshot[idx]["sql"].replace("{table}", format_sql_identifier(table_name))
+                        threading.Thread(
+                            target=self._run_query_thread,
+                            args=(session, table_name, sql),
+                            daemon=True
+                        ).start()
+                    elif idx < saved_count + preset_count:
+                        label, tmpl = PRESET_QUERIES[idx - saved_count]
                         if "{col}" in tmpl:
                             def _on_col_pick(c_idx):
                                 if c_idx == -1:
-                                    if conn:
-                                        conn.close()
+                                    release_session(session)
                                     return
                                 chosen_col = available_cols[c_idx]
                                 sql = tmpl.replace("{table}", table_name).replace("{col}", chosen_col)
                                 threading.Thread(
                                     target=self._run_query_thread,
-                                    args=(conn, table_name, sql),
+                                    args=(session, table_name, sql),
                                     daemon=True
                                 ).start()
 
@@ -1743,15 +3713,15 @@ class SilQueryPresetsCommand(sublime_plugin.TextCommand):
                             sql = tmpl.replace("{table}", table_name)
                             threading.Thread(
                                 target=self._run_query_thread,
-                                args=(conn, table_name, sql),
+                                args=(session, table_name, sql),
                                 daemon=True
                             ).start()
                     else:
-                        history_idx = idx - len(PRESET_QUERIES)
-                        sql = QUERY_HISTORY[history_idx]
+                        history_idx = idx - saved_count - preset_count
+                        sql = hist_snapshot[history_idx]
                         threading.Thread(
                             target=self._run_query_thread,
-                            args=(conn, table_name, sql),
+                            args=(session, table_name, sql),
                             daemon=True
                         ).start()
 
@@ -1762,48 +3732,92 @@ class SilQueryPresetsCommand(sublime_plugin.TextCommand):
                     ),
                     0
                 )
+            except SilIngestionCancelled:
+                release_session(session)
+                sublime.set_timeout(
+                    lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                    0,
+                )
             except Exception as e:
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+                release_session(session)
                 err_msg = str(e)
-                sublime.set_timeout(lambda: progress.stop(), 0)
+                sublime.set_timeout(lambda: progress.stop(error=True), 0)
                 sublime.set_timeout(lambda: sublime.error_message(f"Presets Error:\n{err_msg}"), 0)
 
         threading.Thread(target=_do_prepare, daemon=True).start()
 
-    def _run_query_thread(self, conn, table_name, sql):
+    def _run_query_thread(self, session, table_name, sql):
         record_query_history(sql)
         SilSqliteQueryCommand.last_query = sql
         SilSqliteQueryCommand.last_table = table_name
 
+        conn = session.get("conn") if session else None
+        q_lock = session.get("query_lock") if session else None
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
         start_time = time.time()
         try:
-            cursor = conn.cursor()
-            cursor.execute(sql)
-            rows = cursor.fetchall()
-            headers = [desc[0] for desc in cursor.description] if cursor.description else []
-            conn.close()
+            headers, rows, was_truncated = _execute_bounded_query(
+                conn, q_lock, sql, settings, commit_mutating=False
+            )
+            release_session(session)
             elapsed = round((time.time() - start_time) * 1000, 1)
 
             window = self.view.window() or sublime.active_window()
             if window:
                 sublime.set_timeout(
-                    lambda: export_query_results(window, table_name, headers, rows, elapsed),
+                    lambda: export_query_results(
+                        window, table_name, headers, rows, elapsed,
+                        query=sql, source_view_id=self.view.id(), truncated=was_truncated,
+                    ),
                     0
                 )
         except Exception as e:
             err_msg = str(e)
-            try:
-                conn.close()
-            except Exception:
-                pass
+            release_session(session)
             sublime.set_timeout(lambda: sublime.error_message(f"Query Execution Error:\n{err_msg}"), 0)
 
 
 class SilScratchpadLifecycleListener(sublime_plugin.EventListener):
+    def on_text_command(self, view, command_name, args):
+        try:
+            if not view or not view.settings().get("is_sil_query_bar"):
+                return None
+            if command_name == "select_all":
+                return ("sil_query_bar_select_all", None)
+            if command_name == "left_delete" or (command_name == "delete_word" and args and not args.get("forward", True)):
+                sel = view.sel()
+                if sel and _has_query_bar_header(view) and all(r.empty() and r.a <= 1 for r in sel):
+                    return ("noop", None)
+            return None
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_text_command: {e}")
+            return None
+
+    def on_selection_modified(self, view):
+        try:
+            if view and view.is_valid() and view.settings().get("is_sil_query_bar") and _has_query_bar_header(view):
+                sel = view.sel()
+                if sel and any(r.a == 0 or r.b == 0 for r in sel):
+                    clamped = [sublime.Region(max(1, r.a), max(1, r.b)) for r in sel]
+                    sel.clear()
+                    for r in clamped:
+                        sel.add(r)
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_selection_modified: {e}")
+
+    def on_modified(self, view):
+        try:
+            if (
+                view
+                and view.is_valid()
+                and view.settings().get("is_sil_query_bar")
+                and not view.settings().get("sil_healing_header")
+            ):
+                if not _has_query_bar_header(view):
+                    view.run_command("sil_query_bar_ensure_header")
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_modified: {e}")
+
     def on_pre_close(self, view):
         try:
             if view.settings().get("is_sil_split_scratchpad"):
@@ -1837,23 +3851,57 @@ class SilScratchpadLifecycleListener(sublime_plugin.EventListener):
         except Exception as e:
             print(f"[RapscallionSILTools] Error collapsing split layout: {e}")
 
+    def on_post_window_command(self, window, command_name, args):
+        try:
+            if command_name == "hide_panel":
+                win_id = window.id()
+                state = QUERY_BAR_STATE.get(win_id)
+                if state and state.get("session") is not None:
+                    sess = state.get("session")
+                    if sess.get("ephemeral"):
+                        release_session(sess)
+                        state["session"] = None
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_post_window_command: {e}")
+
+    def on_activated_async(self, view):
+        try:
+            if view and view.is_valid() and is_sil_or_csv_view(view):
+                update_cache_status_indicator(view)
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_activated_async: {e}")
+
+    def on_modified_async(self, view):
+        try:
+            if view and view.is_valid() and is_sil_or_csv_view(view):
+                update_cache_status_indicator(view)
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_modified_async: {e}")
+
+    def on_post_save_async(self, view):
+        try:
+            if view and view.is_valid() and is_sil_or_csv_view(view):
+                update_cache_status_indicator(view)
+        except Exception as e:
+            print(f"[RapscallionSILTools] Error in on_post_save_async: {e}")
+
     def on_close(self, view):
         try:
             vid = view.id()
             SCRATCHPAD_PHANTOMS.pop(vid, None)
-            if vid in SCRATCHPAD_SESSIONS:
-                session = SCRATCHPAD_SESSIONS.pop(vid, None)
-                if session and session.get("conn"):
-                    try:
-                        session["conn"].close()
-                    except Exception:
-                        pass
+            QUERY_BAR_PHANTOMS.pop(vid, None)
+            SIL_PROGRESS_PHANTOMS.pop(vid, None)
+            evict_view_session(vid)
+            for st in QUERY_BAR_STATE.values():
+                if st and st.get("source_view_id") == vid and st.get("session") is not None:
+                    release_session(st["session"])
+                    st["session"] = None
         except Exception as e:
             print(f"[RapscallionSILTools] Error in on_close: {e}")
 
 
 # ==============================================================================
-# Feature: Markdown Table Result Formatter Toggle
+# Feature: Markdown Table Result Formatter & Query Output Placement Toggles
 # ==============================================================================
 
 class SilToggleResultFormatCommand(sublime_plugin.TextCommand):
@@ -1871,4 +3919,735 @@ class SilToggleResultFormatCommand(sublime_plugin.TextCommand):
         new_fmt = "markdown" if current_fmt == "csv" else "csv"
         settings.set("default_result_format", new_fmt)
         sublime.save_settings("RapscallionSILTools.sublime-settings")
+        _refresh_active_query_bar_toolbar(self.view)
         sublime.status_message(f"Rapscallion Tools: SIL - Default result format set to {new_fmt.upper()}.")
+
+
+def _refresh_active_query_bar_toolbar(view):
+    window = view.window() if view else sublime.active_window()
+    if window and window.is_valid():
+        panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+        if panel and panel.is_valid():
+            st = QUERY_BAR_STATE.get(window.id(), {})
+            _render_query_bar_toolbar(
+                window,
+                panel,
+                st.get("table_name") or panel.settings().get("sil_table_name", "DATA"),
+                status_text=st.get("last_status", ""),
+                is_error=st.get("is_error", False),
+                was_truncated=st.get("was_truncated", False),
+            )
+
+
+def _rerun_results_view_query(window, results_view, max_rows_override=None):
+    """Re-executes the stored SQL query for a Results tab with an optional max row override."""
+    if not window or not results_view or not results_view.is_valid():
+        return
+    r_settings = results_view.settings()
+    source_id = r_settings.get("sil_results_source_id")
+    query = str(r_settings.get("sil_results_last_query") or "").strip()
+    table_name = r_settings.get("sil_results_table_name") or "DATA"
+    if not query or source_id is None:
+        sublime.status_message("Rapscallion Tools: SIL - No source query found for this Results tab.")
+        return
+
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    progress = SilProgressIndicator(results_view, "Executing SQL")
+    progress.start()
+
+    def _worker():
+        cur_session = None
+        try:
+            source_view = None
+            for w in sublime.windows():
+                for v in w.views():
+                    if v.id() == source_id:
+                        source_view = v
+                        break
+                if source_view:
+                    break
+
+            if not source_view or not source_view.is_valid():
+                sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Source SIL/CSV file closed."), 0)
+                return
+
+            cur_session, _ = acquire_or_ingest_session(source_view, settings, progress)
+            if not cur_session or not cur_session.get("conn"):
+                release_session(cur_session)
+                sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Re-ingestion failed."), 0)
+                return
+
+            conn = cur_session["conn"]
+            q_lock = cur_session.get("query_lock")
+            start_time = time.time()
+            headers, rows, was_truncated = _execute_bounded_query(
+                conn,
+                q_lock,
+                query,
+                settings,
+                max_rows_override=max_rows_override,
+                commit_mutating=is_mutating_sql(query),
+            )
+            release_session(cur_session)
+            elapsed = round((time.time() - start_time) * 1000, 1)
+
+            def _finish():
+                progress.stop()
+                if not window.is_valid():
+                    return
+                export_query_results(
+                    window, table_name, headers, rows, elapsed,
+                    query=query, source_view_id=source_id, truncated=was_truncated,
+                )
+                st = QUERY_BAR_STATE.get(window.id())
+                if st and st.get("source_view_id") == source_id:
+                    trunc_msg = f" (Truncated at {len(rows):,})" if was_truncated else ""
+                    st["last_status"] = f"✓ {len(rows):,} row(s) in {elapsed} ms{trunc_msg}"
+                    st["is_error"] = False
+                    st["was_truncated"] = bool(was_truncated)
+                    panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+                    if panel and panel.is_valid():
+                        _render_query_bar_toolbar(
+                            window, panel, table_name,
+                            status_text=st["last_status"],
+                            is_error=False,
+                            was_truncated=was_truncated,
+                        )
+
+            sublime.set_timeout(_finish, 0)
+        except SilIngestionCancelled:
+            release_session(cur_session)
+            sublime.set_timeout(
+                lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                0,
+            )
+        except Exception as e:
+            release_session(cur_session)
+            err_msg = str(e)
+            sublime.set_timeout(lambda: progress.stop(error=True), 0)
+            sublime.set_timeout(lambda: sublime.error_message(f"SQL Execution Error:\n{err_msg}"), 0)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+class SilSetMaxResultRowsCommand(sublime_plugin.TextCommand):
+    """Selects max_result_rows from presets or custom input, with choice to Re-run Once or Save as Default."""
+
+    PRESET_LIMITS = [
+        (1000, "1,000 rows", "Fast preview sample"),
+        (10000, "10,000 rows", "Compact subset"),
+        (50000, "50,000 rows (Default)", "Balanced UI protection cap"),
+        (100000, "100,000 rows", "Expanded result cap"),
+        (250000, "250,000 rows", "Large extract cap"),
+        (500000, "500,000 rows", "Very large extract cap"),
+        (0, "Unlimited (0)", "Fetch all matching rows without truncation"),
+    ]
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def _detect_query_context(self, window):
+        view = self.view
+        if view and view.is_valid():
+            if view.settings().get("is_sil_query_bar") and _get_query_bar_sql(view).strip():
+                return ("query_bar", view)
+            if view.settings().get("is_sil_scratchpad"):
+                return ("scratchpad", view)
+            if view.settings().get("sil_results_last_query") and view.settings().get("sil_results_source_id") is not None:
+                return ("results", view)
+        if window and window.is_valid():
+            if window.active_panel() == f"output.{QUERY_BAR_PANEL_NAME}":
+                panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+                if panel and panel.is_valid() and _get_query_bar_sql(panel).strip():
+                    return ("query_bar", panel)
+        return (None, None)
+
+    def _save_default_limit(self, settings, limit_val, window):
+        settings.set("max_result_rows", int(limit_val))
+        sublime.save_settings("RapscallionSILTools.sublime-settings")
+        _refresh_active_query_bar_toolbar(self.view)
+        if window and window.is_valid() and self.view and self.view.window() != window:
+            panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+            if panel and panel.is_valid():
+                _refresh_active_query_bar_toolbar(panel)
+
+    def run(self, edit):
+        window = (self.view.window() if self.view else None) or sublime.active_window()
+        if not window:
+            return
+
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        cur_limit = max(0, int(settings.get("max_result_rows", 50000) or 0))
+        ctx_kind, ctx_view = self._detect_query_context(window)
+
+        items = [
+            [
+                f"{title} {'(Active)' if limit_val == cur_limit else ''}".strip(),
+                desc,
+            ]
+            for limit_val, title, desc in self.PRESET_LIMITS
+        ]
+        items.append(["Custom value…", f"Enter an exact integer row cap (0 = Unlimited; current: {cur_limit:,})"])
+
+        def _restore_qbar_focus():
+            if self.view and self.view.settings().get("is_sil_query_bar") and window.is_valid():
+                window.focus_view(self.view)
+
+        def _apply_chosen_limit(chosen_limit):
+            display_lbl = "Unlimited (0)" if chosen_limit == 0 else f"{chosen_limit:,} rows"
+            if ctx_kind is None or ctx_view is None:
+                self._save_default_limit(settings, chosen_limit, window)
+                sublime.status_message(f"Rapscallion Tools: SIL - Max result rows default set to {display_lbl}.")
+                return
+
+            scope_items = [
+                [f"Re-run Once with {display_lbl}", "Runs active query now; leaves saved default unchanged"],
+                [f"Save as Default ({display_lbl}) & Re-run", "Updates RapscallionSILTools.sublime-settings and re-runs"],
+                [f"Save as Default ({display_lbl}) Only", "Updates setting without re-running"],
+            ]
+
+            def _on_scope_pick(scope_idx):
+                if scope_idx == -1:
+                    _restore_qbar_focus()
+                    return
+                if scope_idx in (1, 2):
+                    self._save_default_limit(settings, chosen_limit, window)
+                if scope_idx in (0, 1):
+                    if ctx_kind == "query_bar" and ctx_view.is_valid():
+                        ctx_view.run_command("sil_execute_query_bar", {"max_rows_override": chosen_limit})
+                    elif ctx_kind == "scratchpad" and ctx_view.is_valid():
+                        ctx_view.run_command("sil_execute_scratchpad", {"max_rows_override": chosen_limit})
+                    elif ctx_kind == "results" and ctx_view.is_valid():
+                        _rerun_results_view_query(window, ctx_view, max_rows_override=chosen_limit)
+                else:
+                    sublime.status_message(f"Rapscallion Tools: SIL - Max result rows default set to {display_lbl}.")
+                    _restore_qbar_focus()
+
+            window.show_quick_panel(scope_items, _on_scope_pick)
+
+        def _on_preset_pick(idx):
+            if idx == -1:
+                _restore_qbar_focus()
+                return
+            if idx < len(self.PRESET_LIMITS):
+                _apply_chosen_limit(self.PRESET_LIMITS[idx][0])
+            else:
+                def _on_custom_input(raw_val):
+                    cleaned = str(raw_val or "").strip().replace(",", "")
+                    if not cleaned:
+                        _restore_qbar_focus()
+                        return
+                    try:
+                        parsed = int(cleaned)
+                        if parsed < 0:
+                            raise ValueError("negative")
+                    except Exception:
+                        sublime.status_message(
+                            "Rapscallion Tools: SIL - Invalid max result rows; enter a non-negative integer."
+                        )
+                        _restore_qbar_focus()
+                        return
+                    _apply_chosen_limit(parsed)
+
+                window.show_input_panel(
+                    "Max Result Rows (0 = Unlimited):",
+                    str(cur_limit),
+                    _on_custom_input,
+                    None,
+                    _restore_qbar_focus,
+                )
+
+        window.show_quick_panel(items, _on_preset_pick)
+
+
+class SilSelectResultFormatCommand(sublime_plugin.TextCommand):
+    """Selects query result format from CSV, Markdown, TSV, JSON, or SIL Subset Dump."""
+
+    FORMAT_OPTIONS = [
+        ("csv", "CSV (Comma-Separated)", "Outputs Results.csv with Rainbow CSV syntax"),
+        ("markdown", "Markdown Table", "Outputs aligned GitHub-Flavored Markdown Results.md"),
+        ("tsv", "TSV (Tab-Separated)", "Ideal for direct copy-paste into Excel / Google Sheets"),
+        ("json", "JSON", "Structured JSON array (or object with query metadata)"),
+        ("sil", "SIL Subset Dump", "Valid rainbow-highlighted @CREATE(...) .sil file"),
+    ]
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def run(self, edit):
+        window = (self.view.window() if self.view else None) or sublime.active_window()
+        if not window:
+            return
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        cur_fmt = str(settings.get("default_result_format", "csv")).strip().lower()
+        items = [
+            [
+                f"{title} {'(Active)' if code == cur_fmt else ''}".strip(),
+                desc,
+            ]
+            for code, title, desc in self.FORMAT_OPTIONS
+        ]
+
+        def _on_pick(idx):
+            if idx != -1:
+                chosen_code = self.FORMAT_OPTIONS[idx][0]
+                settings.set("default_result_format", chosen_code)
+                sublime.save_settings("RapscallionSILTools.sublime-settings")
+                _refresh_active_query_bar_toolbar(self.view)
+                sublime.status_message(f"Rapscallion Tools: SIL - Result format set to {chosen_code.upper()}.")
+            panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+            if self.view and self.view.settings().get("is_sil_query_bar") and panel and panel.is_valid():
+                window.focus_view(panel)
+
+        window.show_quick_panel(items, _on_pick)
+
+
+class SilSaveQueryCommand(sublime_plugin.TextCommand):
+    """Saves / stars the active query bar, scratchpad, or last executed SQL under a custom name."""
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def run(self, edit):
+        window = (self.view.window() if self.view else None) or sublime.active_window()
+        if not window:
+            return
+
+        sql = ""
+        if self.view and self.view.settings().get("is_sil_query_bar"):
+            sql = _get_query_bar_sql(self.view).strip()
+        elif self.view and self.view.settings().get("is_sil_scratchpad"):
+            sel = self.view.sel()
+            if sel and not sel[0].empty():
+                sql = self.view.substr(sel[0]).strip()
+            else:
+                sql = self.view.substr(sublime.Region(0, self.view.size())).strip()
+        if not sql:
+            panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+            if panel and panel.is_valid():
+                sql = _get_query_bar_sql(panel).strip()
+        if not sql:
+            sql = (SilSqliteQueryCommand.last_query or "").strip()
+
+        if not sql:
+            sublime.status_message("Rapscallion Tools: SIL - No SQL query found to save.")
+            return
+
+        default_name = "My Saved Query"
+
+        def _on_name(name):
+            if name and name.strip():
+                save_named_query(name.strip(), sql)
+                sublime.status_message(f"Rapscallion Tools: SIL - Saved query '{name.strip()}'.")
+            if self.view and self.view.settings().get("is_sil_query_bar") and window.is_valid():
+                window.focus_view(self.view)
+
+        window.show_input_panel("Save SQL Query Name:", default_name, _on_name, None, None)
+
+
+class SilDeleteSavedQueryCommand(sublime_plugin.TextCommand):
+    """Deletes a starred/saved SQL query."""
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def run(self, edit):
+        window = (self.view.window() if self.view else None) or sublime.active_window()
+        if not window:
+            return
+        _ensure_query_store_loaded()
+        if not SAVED_QUERIES:
+            sublime.status_message("Rapscallion Tools: SIL - No saved queries to delete.")
+            return
+
+        snapshot = list(SAVED_QUERIES)
+        items = [[f"★ {e['name']}", e["sql"]] for e in snapshot]
+
+        def _on_pick(idx):
+            if idx == -1:
+                return
+            name = snapshot[idx]["name"]
+            if delete_named_query(name):
+                sublime.status_message(f"Rapscallion Tools: SIL - Deleted saved query '{name}'.")
+
+        window.show_quick_panel(items, _on_pick)
+
+
+class SilCreateIndexCommand(sublime_plugin.TextCommand):
+    """Creates an in-memory SQLite index on a chosen column in the cached session for fast lookups."""
+
+    def is_visible(self):
+        return is_sil_or_csv_view(self.view) or bool(self.view and self.view.settings().get("is_sil_query_bar"))
+
+    def is_enabled(self):
+        return self.is_visible()
+
+    def run(self, edit):
+        window = (self.view.window() if self.view else None) or sublime.active_window()
+        if not window:
+            return
+
+        target_view = self.view
+        if target_view and target_view.settings().get("is_sil_query_bar"):
+            src_id = target_view.settings().get("sil_source_view_id")
+            for w in sublime.windows():
+                for v in w.views():
+                    if v.id() == src_id:
+                        target_view = v
+                        break
+
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        progress = SilProgressIndicator(self.view, "Preparing Schema for Index")
+        progress.start()
+
+        def _prepare():
+            session = None
+            try:
+                session, _ = acquire_or_ingest_session(target_view, settings, progress)
+                if not session or not session.get("tables"):
+                    release_session(session)
+                    sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid tables found."), 0)
+                    return
+                if session.get("ephemeral"):
+                    release_session(session)
+                    sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Enable cache_sqlite_ingestion to retain indexes."), 0)
+                    return
+
+                tables = session["tables"]
+                tname = list(tables.keys())[0]
+                if self.view and self.view.settings().get("is_sil_query_bar"):
+                    qbar_tbl = self.view.settings().get("sil_table_name")
+                    if qbar_tbl in tables:
+                        tname = qbar_tbl
+                cols = tables[tname]
+                indexed = session.setdefault("indexed_cols", set())
+                col_types = _get_session_column_types(session).get(tname, {})
+                sublime.set_timeout(lambda: progress.stop(), 0)
+
+                items = [
+                    [
+                        f"{c} {'[INDEXED]' if (tname, c) in indexed else ''}".strip(),
+                        f"Type: {col_types.get(c, 'TEXT')}",
+                    ]
+                    for c in cols
+                ]
+
+                def _on_pick(idx):
+                    if idx == -1:
+                        return
+                    col = cols[idx]
+                    threading.Thread(
+                        target=self._build_index,
+                        args=(session, tname, col),
+                        daemon=True,
+                    ).start()
+
+                sublime.set_timeout(
+                    lambda: window.show_quick_panel(items, _on_pick, flags=sublime.MONOSPACE_FONT),
+                    0,
+                )
+            except SilIngestionCancelled:
+                release_session(session)
+                sublime.set_timeout(
+                    lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                    0,
+                )
+            except Exception as e:
+                release_session(session)
+                err_msg = str(e)
+                sublime.set_timeout(lambda: progress.stop(error=True), 0)
+                sublime.set_timeout(lambda: sublime.error_message(f"Index Error:\n{err_msg}"), 0)
+
+        threading.Thread(target=_prepare, daemon=True).start()
+
+    def _build_index(self, session, table_name, col_name):
+        conn = session.get("conn")
+        q_lock = session.get("query_lock")
+        safe_t = str(table_name).replace('"', '""')
+        safe_c = str(col_name).replace('"', '""')
+        idx_name = re.sub(r'[^\w]', '_', f"idx_{table_name}_{col_name}")
+        sql = f'CREATE INDEX IF NOT EXISTS "{idx_name}" ON "{safe_t}" ("{safe_c}");'
+        start_time = time.time()
+        try:
+            if q_lock:
+                with q_lock:
+                    conn.execute(sql)
+                    conn.commit()
+            else:
+                conn.execute(sql)
+                conn.commit()
+            session.setdefault("indexed_cols", set()).add((table_name, col_name))
+            elapsed = round((time.time() - start_time) * 1000, 1)
+            sublime.set_timeout(
+                lambda: sublime.status_message(f"Rapscallion Tools: SIL - Indexed {table_name}.{col_name} in {elapsed}ms."),
+                0,
+            )
+        except Exception as e:
+            err_msg = str(e)
+            sublime.set_timeout(lambda: sublime.error_message(f"Index Creation Error:\n{err_msg}"), 0)
+
+
+def build_table_profile(conn, table_name):
+    """Computes column schema statistics (type, non-null, % null, distinct, min, max, sample)."""
+    safe_t = str(table_name).replace('"', '""')
+    info_rows = conn.execute(f'PRAGMA table_info("{safe_t}");').fetchall()
+    total_rows = conn.execute(f'SELECT COUNT(*) FROM "{safe_t}";').fetchone()[0]
+
+    headers = ["#", "Column", "Type", "Non-Null", "% Null", "Distinct", "Min", "Max", "Sample"]
+    if not info_rows:
+        return total_rows, headers, []
+
+    cols_meta = [(row[0] + 1, row[1], row[2] or "TEXT") for row in info_rows]
+
+    def _fmt_val(v, limit=50):
+        if v is None:
+            return ""
+        s = str(v).replace("\r\n", " ").replace("\n", " ").strip()
+        if len(s) > limit:
+            return s[:limit - 3] + "..."
+        return s
+
+    profile_rows = []
+    batch_size = 10
+    for start in range(0, len(cols_meta), batch_size):
+        chunk = cols_meta[start:start + batch_size]
+        exprs = []
+        for _, col_name, _ in chunk:
+            safe_c = str(col_name).replace('"', '""')
+            exprs.append(f'COUNT("{safe_c}")')
+            exprs.append(f'COUNT(DISTINCT "{safe_c}")')
+            exprs.append(f'MIN("{safe_c}")')
+            exprs.append(f'MAX("{safe_c}")')
+        agg_sql = f'SELECT {", ".join(exprs)} FROM "{safe_t}";'
+        agg_vals = conn.execute(agg_sql).fetchone()
+
+        for idx, (col_num, col_name, col_type) in enumerate(chunk):
+            base = idx * 4
+            non_null = agg_vals[base] or 0
+            distinct_cnt = agg_vals[base + 1] or 0
+            min_val = _fmt_val(agg_vals[base + 2])
+            max_val = _fmt_val(agg_vals[base + 3])
+            pct_null = round(((total_rows - non_null) * 100.0 / total_rows), 1) if total_rows > 0 else 0.0
+
+            safe_c = str(col_name).replace('"', '""')
+            sample_row = conn.execute(
+                f'SELECT "{safe_c}" FROM "{safe_t}" WHERE "{safe_c}" IS NOT NULL AND "{safe_c}" != \'\' LIMIT 1;'
+            ).fetchone()
+            sample_val = _fmt_val(sample_row[0]) if sample_row else ""
+
+            profile_rows.append([
+                col_num,
+                col_name,
+                col_type,
+                f"{non_null:,}",
+                f"{pct_null}%",
+                f"{distinct_cnt:,}",
+                min_val,
+                max_val,
+                sample_val,
+            ])
+
+    return total_rows, headers, profile_rows
+
+
+class SilTableProfileCommand(sublime_plugin.TextCommand):
+    """Generates a 1-click Markdown schema & statistical column profile for the active SIL/CSV file."""
+
+    def is_visible(self):
+        return is_sil_or_csv_view(self.view)
+
+    def is_enabled(self):
+        return is_sil_or_csv_view(self.view) and self.view.size() > 0
+
+    def run(self, edit):
+        view = self.view
+        window = view.window() or sublime.active_window()
+        if not window:
+            return
+
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        progress = SilProgressIndicator(view, "Profiling Table Schema")
+        progress.start()
+
+        def _prepare():
+            session = None
+            try:
+                session, _ = acquire_or_ingest_session(view, settings, progress)
+                if not session or not session.get("tables"):
+                    release_session(session)
+                    sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - No valid data to profile."), 0)
+                    return
+
+                table_names = list(session["tables"].keys())
+                multi_behavior = settings.get("multi_table_behavior", "prompt")
+                summary = _format_progress_summary(session, progress.elapsed_seconds())
+                sublime.set_timeout(lambda: progress.stop(summary=summary), 0)
+
+                if len(table_names) > 1 and multi_behavior == "prompt":
+                    def _on_pick(idx):
+                        if idx == -1:
+                            release_session(session)
+                            return
+                        threading.Thread(
+                            target=self._run_profile,
+                            args=(window, view, session, table_names[idx]),
+                            daemon=True,
+                        ).start()
+
+                    sublime.set_timeout(lambda: window.show_quick_panel(table_names, _on_pick), 0)
+                else:
+                    self._run_profile(window, view, session, table_names[0])
+            except SilIngestionCancelled:
+                release_session(session)
+                sublime.set_timeout(
+                    lambda: progress.stop("Rapscallion Tools: SIL - Ingestion cancelled.", cancelled=True),
+                    0,
+                )
+            except Exception as e:
+                release_session(session)
+                err_msg = str(e)
+                sublime.set_timeout(lambda: progress.stop(error=True), 0)
+                sublime.set_timeout(lambda: sublime.error_message(f"Table Profile Failed:\n{err_msg}"), 0)
+
+        threading.Thread(target=_prepare, daemon=True).start()
+
+    def _run_profile(self, window, source_view, session, table_name):
+        conn = session.get("conn")
+        q_lock = session.get("query_lock")
+        start_time = time.time()
+        try:
+            if q_lock:
+                with q_lock:
+                    total_rows, headers, rows = build_table_profile(conn, table_name)
+            else:
+                total_rows, headers, rows = build_table_profile(conn, table_name)
+            release_session(session)
+            elapsed = round((time.time() - start_time) * 1000, 1)
+
+            fname = source_view.file_name() or source_view.name() or "Unsaved Buffer"
+            size_kb = round(source_view.size() / 1024.0, 1)
+            md_lines = [
+                f"# Table Profile: `{table_name}`",
+                "",
+                f"- **Source:** `{os.path.basename(fname)}` ({size_kb:,} KB)",
+                f"- **Total Rows:** {total_rows:,}",
+                f"- **Columns:** {len(rows)}",
+                f"- **Profiled In:** {elapsed} ms",
+                "",
+                format_as_markdown_table(headers, rows),
+            ]
+            content = "\n".join(md_lines)
+
+            def _open_tab():
+                if not window.is_valid():
+                    return
+                new_view = window.new_file()
+                new_view.set_scratch(True)
+                new_view.set_name(f"{table_name} Profile.md")
+                for cand in ("Packages/Markdown/Markdown.sublime-syntax", "Packages/Markdown/MultiMarkdown.sublime-syntax"):
+                    if sublime.find_resources(cand.split("/")[-1]):
+                        try:
+                            new_view.assign_syntax(cand)
+                            break
+                        except Exception:
+                            continue
+                else:
+                    try:
+                        new_view.assign_syntax("scope:text.html.markdown")
+                    except Exception:
+                        pass
+                new_view.run_command("append", {"characters": content})
+                sublime.status_message(f"Rapscallion Tools: SIL - Profiled {len(rows)} columns across {total_rows:,} rows in {elapsed}ms.")
+
+            sublime.set_timeout(_open_tab, 0)
+        except Exception as e:
+            release_session(session)
+            err_msg = str(e)
+            sublime.set_timeout(lambda: sublime.error_message(f"Table Profile Error:\n{err_msg}"), 0)
+
+
+class SilCycleQueryOutputPlacementCommand(sublime_plugin.TextCommand):
+    """Cycles query_output_placement setting through 'header', 'footer', and 'none'."""
+
+    def is_visible(self):
+        return is_sil_or_csv_view(self.view)
+
+    def is_enabled(self):
+        return is_sil_or_csv_view(self.view)
+
+    def run(self, edit):
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        current = str(settings.get("query_output_placement", "header")).strip().lower()
+        order = ["header", "footer", "none"]
+        next_mode = order[(order.index(current) + 1) % len(order)] if current in order else "header"
+        settings.set("query_output_placement", next_mode)
+        sublime.save_settings("RapscallionSILTools.sublime-settings")
+        sublime.status_message(f"Rapscallion Tools: SIL - Query output placement set to '{next_mode}'.")
+
+
+class SilToggleKeepQueryPanelOpenCommand(sublime_plugin.TextCommand):
+    """Toggles whether the Alt+Q SQL query bar stays open after execution."""
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def run(self, edit):
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        new_val = not bool(settings.get("keep_query_panel_open", True))
+        settings.set("keep_query_panel_open", new_val)
+        sublime.save_settings("RapscallionSILTools.sublime-settings")
+        state_lbl = "enabled" if new_val else "disabled"
+        sublime.status_message(f"Rapscallion Tools: SIL - Keep query bar open {state_lbl}.")
+
+
+class SilToggleReuseResultsTabCommand(sublime_plugin.TextCommand):
+    """Toggles whether repeated queries reuse the active scratch Results tab."""
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def run(self, edit):
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        new_val = not bool(settings.get("reuse_results_tab", True))
+        settings.set("reuse_results_tab", new_val)
+        sublime.save_settings("RapscallionSILTools.sublime-settings")
+        _refresh_active_query_bar_toolbar(self.view)
+        state_lbl = "enabled" if new_val else "disabled"
+        sublime.status_message(f"Rapscallion Tools: SIL - Reuse Results tab {state_lbl}.")
+
+
+class SilClearCacheCommand(sublime_plugin.TextCommand):
+    """Clears cached SQLite session for the active view (or all views if not a SIL/CSV view)."""
+
+    def is_visible(self):
+        return True
+
+    def is_enabled(self):
+        return True
+
+    def run(self, edit):
+        if self.view and is_sil_or_csv_view(self.view):
+            evict_view_session(self.view.id())
+            update_cache_status_indicator(self.view)
+            sublime.status_message("Rapscallion Tools: SIL - Cleared cached SQLite session for active file.")
+        else:
+            clear_all_sessions()
+            sublime.status_message("Rapscallion Tools: SIL - Cleared all cached SQLite sessions.")

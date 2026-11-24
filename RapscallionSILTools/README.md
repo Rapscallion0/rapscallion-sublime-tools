@@ -1,27 +1,24 @@
 # Rapscallion Tools - SIL Inspector & Query Engine
 
-**RapscallionSILTools** is a self-contained Sublime Text package designed for parsing, inspecting, color-coding, formatting, and querying System Integration Language (SIL) database dump files and tabular datasets.
-
-It features synchronized rainbow column highlighting, interactive hover tooltips, live status bar position tracking, non-blocking asynchronous ingestion, automated numeric type inference, a 1-click column frequency analyzer, table column alignment formatting, a dedicated multi-line SQL query scratchpad, analytical query presets, schema inspection, and configurable export to CSV or aligned Markdown tables.
+**RapscallionSILTools** is a self-contained Sublime Text 4 package designed for parsing, inspecting, color-coding, formatting, profiling, and querying System Integration Language (**SIL `@CREATE(...)`**), **CSV**, and **TSV** datasets (tested on 89 MB+ production extracts).
 
 ---
 
 ## Features
 
-* **Synchronized Rainbow Highlighting:** Maps SQL header views (`CREATE VIEW ... AS SELECT ... FROM`) and data rows (`('val1', 'val2', ...)`) to an identical 10-color cycle. Headers and corresponding columns always share matching colors.
-* **Lexer-Accurate Parsing:** Stateful tuple lexer safely handles consecutive commas inside quotes, standard SQL escaped quotes (`''`), and empty fields without regex corruption.
-* **Dynamic Type Inference:** Automatically detects and applies `INTEGER`, `REAL`, or `TEXT` SQLite affinities from sample data rows, enabling native mathematical comparisons (`WHERE Col > 100`) and numeric sorting without manual `CAST` statements.
-* **Align Table Columns (`Alt + A`):** Vertically formats jagged row tuples or CSV lines into an aligned spreadsheet-like grid directly in your editor. Easily reversible in one step with standard Undo (`Ctrl + Z`).
-* **Go to Column N & Schema Inspector (`Alt + G`):** Quickly navigate wide tables (30+ columns) by column number or name. Displays a quick panel with field names and sample values from the current line; selecting any column instantly positions the cursor at that field.
-* **Multi-Line SQL Scratchpad (`Ctrl + Alt + Q`):** Opens a dedicated `<Table> Query.sql` scratchpad buffer with full SQL syntax highlighting, code completions, and multi-line formatting. Press `Ctrl + Enter` to execute the entire query or selected block.
-* **Query History & Analytical Presets:** Recall recent queries or execute one-click analytical templates (Find Duplicates, Find Nulls, Distinct Value Count, Top 20 Most Frequent, and Numeric Summaries).
-* **Configurable Markdown or CSV Results:** Toggle query results between standard CSV (`Results.csv`) and aligned GitHub-Flavored Markdown tables (`Results.md`) via settings or the toggle command.
-* **1-Click Column Frequency Analysis (`Alt + F`):** Instantly analyzes value frequency distributions for the column under your cursor, generating a sorted percentage breakdown in a fresh tab.
-* **In-Memory SQLite Query Engine (`Alt + Q`):** Ingests tabular rows into an in-memory SQLite instance, prompts for queries via an auto-completing input panel, and dumps results into a fresh scratch buffer.
-* **Context-Aware Field Hover:** Hover over any data value to display its 1-based column number, schema column name, and the field's actual value styled in the column's exact syntax color.
-* **Status Bar Column Tracking:** Displays live column indices and header names directly in Sublime Text's status bar as you navigate via keyboard in both SIL dumps and CSV tabs.
-* **Iterative Querying (Drill-Down):** Execute queries directly on generated `<Table> Results.csv` tabs. RapscallionSILTools automatically ingests CSV headers and rows into SQLite tables (`<Table>_SUB`), enabling multi-stage data filtering.
-* **Non-Blocking Async Ingestion:** Parses large SIL and CSV buffers on a dedicated background worker thread, displaying an animated spinner in the status bar without locking up Sublime Text's UI.
+* **Synchronized 10-Color Rainbow Highlighting:** Maps SQL header views (`CREATE VIEW ... AS SELECT ... FROM`) and data rows (`('val1', 'val2', ...)`) to an identical 10-color cycle. Headers and corresponding columns always share matching colors.
+* **Lexer-Accurate Parsing & Dynamic Type Inference:** Stateful tuple lexer safely handles consecutive commas inside quotes, standard SQL escaped quotes (`''`), and empty fields without regex corruption, automatically inferring `INTEGER`, `REAL`, or `TEXT` SQLite affinities from sample rows.
+* **Cached Non-Blocking In-Memory SQLite Engine (`Alt + Q`):** Streams large SIL/CSV/TSV buffers on a background worker thread with a styled bottom progress panel (live row count, table name, CSS percentage bar, elapsed time, `[Cancel]` abort, `200ms` flicker guard, and green `SIL Ready` completion flash; configurable as `"panel"`, `"banner"`, `"popup"`, or `"status_bar"`) plus a persistent `SIL Ready` status bar cache badge (`sil_cache_status`), LRU-managed in `SIL_DB_CACHE` (`cache_max_views`).
+* **Persistent SQL Query Bar & `SIL SQL` Syntax:** Features a pinned Line-0 HTML toolbar (`▶ Run`, `⏹ Cancel`, `⊞ Cols`, `★ Save`, `Fmt:`, `Max:`, `↺ Reuse`, `✕ Esc`), `SIL SQL` syntax highlighting with green (`#6A9955`) single-line (`-- ...`) and block (`/* ... */`) comments, multi-line editing (`Ctrl+Enter` / `Shift+Enter`, `Super+Enter` on macOS), `Enter` to run, `Up`/`Down` history navigation, `Alt+G` column picking, `Esc` to close, and contextual `[Fetch All]` / `[Change Max…]` links whenever results are truncated.
+* **Interactive Field Hover & Action Links:** Hover over any value in SIL, CSV, or TSV views to see its 1-based column index, field name, value, and clickable **Filter `=`**, **Filter `!=`**, **Freq**, and **Copy** links.
+* **Status Bar Column Tracking:** Displays live column indices and header names directly in Sublime Text's status bar as you navigate rows.
+* **Persistent Query History & Starred Named Queries:** Automatically retains history and saved/starred queries across restarts in `Packages/User/RapscallionSILTools_queries.json`, accessible alongside analytical templates inside **Query Presets & History** (`Ctrl+Alt+I, P`).
+* **5 Export Formats (`CSV`, `Markdown`, `TSV`, `JSON`, `SIL`):** Export query results as `CSV`, aligned GitHub-Flavored `Markdown`, `TSV`, structured `JSON`, or re-ingestible rainbow-highlighted **`SIL` (`@CREATE(...)`)** subset dumps. Configure header/footer query metadata placement (`query_output_placement`, `query_output_include_metadata`) and results tab reuse (`reuse_results_tab`).
+* **Iterative Drill-Down Querying:** Run queries directly against `<Table> Results.csv` tabs (`<Table>_SUB` or `DATA` for standalone `Results.csv`) for multi-stage filtering.
+* **1-Click Table Profile / Schema Summary (`Ctrl+Alt+I, T`):** Generates a full column profile (`#`, `Column`, `Type`, `Non-Null`, `% Null`, `Distinct`, `Min`, `Max`, `Sample`) via shortcut, Command Palette, or Context Menu.
+* **Large-File (89 MB+) Safety & Speed:** Guards UI responsiveness with bounded row fetching (`max_result_rows`, default `50,000`), easy limit presets/custom overrides (`Raps: SIL - Set Max Result Rows…`, Query Bar `Max:` pill, and contextual `[Fetch All]` / `[Change Max…]` links with Re-run Once vs Save as Default choice), automatic bypass when top-level SQL `LIMIT` is present (`respect_explicit_sql_limit: true`), cancelable running queries (`⏹ Cancel` / `conn.interrupt()`), and on-demand SQLite column indexing (**Index Column in Cache**, `CREATE INDEX IF NOT EXISTS`).
+* **1-Click Column Frequency (`Alt + F`) & Go to Column (`Alt + G`):** Instant distinct value frequency breakdowns (`GROUP BY`) and fast wide-table column navigation.
+* **Comment-Safe Column Alignment (`Alt + A`) & Multi-Line SQL Scratchpad (`Ctrl+Alt+Q`):** Vertically formats jagged tuples or CSV/TSV rows (undo with `Ctrl+Z`) while skipping `#` / `--` comment headers as boundaries and preserving comments verbatim inside selections; opens multi-table, type-annotated SQL Scratchpads (`Col (TYPE)`, `OTHER_TBL.col`).
 
 ---
 
@@ -29,37 +26,52 @@ It features synchronized rainbow column highlighting, interactive hover tooltips
 
 All SIL tools feature unified key chords with prefix **`Ctrl+Alt+I`** (macOS: **`Super+Alt+I`**), alongside direct single-stroke shortcuts:
 
-| Key Chord | Direct Shortcut | Context | Command | Description |
-|---|---|---|---|---|
-| `Ctrl+Alt+I, Q` | `Alt + Q` | SIL view or CSV file | `sil_sqlite_query` | Ingests data and opens the SQLite query input panel |
-| `Ctrl+Alt+I, F` | `Alt + F` | SIL view or CSV file | `sil_column_frequency` | Runs instant frequency distribution analysis on current column |
-| `Ctrl+Alt+I, G` | `Alt + G` | SIL view or CSV file | `sil_goto_column` | Opens Column Jump navigator & Schema Inspector |
-| `Ctrl+Alt+I, A` | `Alt + A` | SIL view or CSV file | `sil_align_columns` | Vertically aligns table columns across rows (undo with `Ctrl+Z`) |
-| `Ctrl+Alt+I, S` | `Ctrl + Alt + Q` | SIL view or CSV file | `sil_open_scratchpad` | Opens dedicated multi-line SQL Query Scratchpad tab |
-| `Ctrl+Alt+I, P` | — | SIL view or CSV file | `sil_query_presets` | Opens Query Presets & History panel |
-| `Ctrl+Alt+I, R` | — | Anywhere | `sil_toggle_result_format` | Toggles query result format between CSV and Markdown |
-| `Ctrl+Alt+I, H` | — | Anywhere | `sil_toggle_hover` | Toggles field hover inspect tooltips |
-| `Ctrl+Alt+I, D` | — | Anywhere | `sil_show_docs` | Opens this package README documentation |
-| — | `Ctrl + Enter` | In SQL Scratchpad | `sil_execute_scratchpad` | Executes active query or selected text and opens results |
+| Key Chord (Win/Linux / macOS) | Direct Shortcut | Context | Command | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `Ctrl+Alt+I, Q` / `Super+Alt+I, Q` | `Alt + Q` | SIL / CSV / TSV | `sil_sqlite_query` | Opens / focuses persistent SQLite Query Bar |
+| `Ctrl+Alt+I, F` / `Super+Alt+I, F` | `Alt + F` | SIL / CSV / TSV | `sil_column_frequency` | Runs frequency distribution analysis on current column |
+| `Ctrl+Alt+I, G` / `Super+Alt+I, G` | `Alt + G` | SIL / CSV / Query Bar | `sil_goto_column` / `sil_query_bar_pick_column` | Go to Column / Schema Inspector or pick column in Query Bar |
+| `Ctrl+Alt+I, A` / `Super+Alt+I, A` | `Alt + A` | SIL / CSV / TSV | `sil_align_columns` | Vertically aligns table columns (comment-safe) |
+| `Ctrl+Alt+I, S` / `Super+Alt+I, S` | `Ctrl+Alt+Q` (`Super+Alt+Q`) | SIL / CSV / TSV | `sil_open_scratchpad` | Opens multi-line SQL Query Scratchpad |
+| `Ctrl+Alt+I, P` / `Super+Alt+I, P` | — | SIL / CSV / TSV | `sil_query_presets` | Opens Saved Queries, Presets & History panel |
+| `Ctrl+Alt+I, T` / `Super+Alt+I, T` | — | SIL / CSV / TSV | `sil_table_profile` | Generates 1-click Table Profile / Schema Summary |
+| `Ctrl+Alt+I, R` / `Super+Alt+I, R` | — | Anywhere | `sil_toggle_result_format` | Toggles query result format |
+| `Ctrl+Alt+I, H` / `Super+Alt+I, H` | — | Anywhere | `sil_toggle_hover` | Toggles field hover inspection tooltips |
+| `Ctrl+Alt+I, D` / `Super+Alt+I, D` | — | Anywhere | `sil_show_docs` | Opens package documentation |
+| — | `Enter` / `Ctrl+Enter` / `Shift+Enter` | In Query Bar | `sil_execute_query_bar` / `insert` | Execute query (`Enter`) or insert newline (`Ctrl/Shift+Enter`) |
+| — | `Up` / `Down` / `Esc` | In Query Bar | `sil_query_bar_history` / `hide_panel` | Cycle query history or close Query Bar |
+| — | `Ctrl + Enter` (`Super+Enter`) | In SQL Scratchpad | `sil_execute_scratchpad` | Executes active SQL statement or selection |
 
 ---
 
 ## Command Palette & Context Menu
 
-Press `Ctrl + Shift + P` and type `Rapscallion Tools: SIL`:
+Press `Ctrl + Shift + P` and type **`Raps: SIL -`**:
 
-* `Rapscallion Tools: SIL - Query with SQLite` (`Alt + Q`)
-* `Rapscallion Tools: SIL - Frequency Analysis on Column` (`Alt + F`)
-* `Rapscallion Tools: SIL - Go to Column / Schema Inspector` (`Alt + G`)
-* `Rapscallion Tools: SIL - Align Table Columns` (`Alt + A`)
-* `Rapscallion Tools: SIL - Open SQL Query Scratchpad` (`Ctrl + Alt + Q`)
-* `Rapscallion Tools: SIL - Query Presets & History`
-* `Rapscallion Tools: SIL - Toggle Result Format (CSV / Markdown)`
-* `Rapscallion Tools: SIL - Toggle Field Hover`
-* `Rapscallion Tools: SIL - Settings`
-* `Rapscallion Tools: SIL - Documentation`
+* `Raps: SIL - Settings`
+* `Raps: SIL - Key Bindings`
+* `Raps: SIL - Query with SQLite`
+* `Raps: SIL - Frequency Analysis on Column`
+* `Raps: SIL - Go to Column / Schema Inspector`
+* `Raps: SIL - Align Table Columns`
+* `Raps: SIL - Open SQL Query Scratchpad`
+* `Raps: SIL - Query Presets & History`
+* `Raps: SIL - Save / Star SQL Query`
+* `Raps: SIL - Delete Saved SQL Query`
+* `Raps: SIL - Table Profile / Schema Summary`
+* `Raps: SIL - Index Column in Cache`
+* `Raps: SIL - Cancel Running Query`
+* `Raps: SIL - Select Result Format (CSV / MD / TSV / JSON / SIL)`
+* `Raps: SIL - Set Max Result Rows…`
+* `Raps: SIL - Toggle Result Format (CSV / Markdown)`
+* `Raps: SIL - Cycle Query Output Placement (Header / Footer / None)`
+* `Raps: SIL - Toggle Keep Query Bar Open`
+* `Raps: SIL - Toggle Reuse Results Tab`
+* `Raps: SIL - Reload / Clear SQLite Cache`
+* `Raps: SIL - Toggle Field Hover`
+* `Raps: SIL - Documentation`
 
-Right-clicking anywhere inside a SIL dump or CSV results buffer will also display these contextual commands.
+Right-clicking inside SIL, CSV, or TSV views opens **Rapscallion Tools > SIL & CSV Tools** with quick access to querying, profiling, indexing, saving queries, formatting, format selection, and cache controls.
 
 ---
 
@@ -69,44 +81,40 @@ Settings can be customized via **Preferences > Package Settings > Rapscallion To
 
 ```json
 {
-    // Enable or disable hover inspection tooltips
     "hover_enabled": true,
-
-    // Show hovered field value below the column name
     "hover_show_value": true,
-
-    // Maximum character length for values in tooltips before truncating (0 for no limit)
     "hover_max_value_length": 80,
-
-    // Show current column position and header name in the status bar at the cursor position
+    "hover_show_actions": true,
+    "hover_filter_auto_run": true,
     "status_bar_column_info": true,
-
-    // Parse files and initialize SQLite on a background worker thread
+    "goto_column_show_popup": true,
+    "goto_column_select_inner_value": false,
     "async_ingestion": true,
-
-    // Batch size (rows) when inserting data into SQLite
+    "cache_sqlite_ingestion": true,
+    "cache_max_views": 5,
     "ingestion_batch_size": 5000,
-
-    // Number of sample rows inspected to infer SQLite data types (0 = all TEXT)
     "type_inference_sample_size": 100,
-
-    // Multi-table behavior: "prompt", "all_silent", or "first"
+    "progress_display_mode": "panel",
+    "progress_show_delay_ms": 200,
+    "progress_completion_toast_ms": 1500,
+    "status_bar_cache_indicator": true,
     "multi_table_behavior": "prompt",
-
-    // Default output format for queries: "csv" or "markdown"
     "default_result_format": "csv",
-
-    // Default template when launching a query. "{table}" will be replaced with the active table name.
+    "query_output_placement": "header",
+    "query_output_include_metadata": true,
+    "persist_query_history": true,
+    "query_history_max": 50,
+    "max_result_rows": 50000,
+    "respect_explicit_sql_limit": true,
+    "keep_query_panel_open": true,
+    "reuse_results_tab": true,
     "default_query_template": "SELECT * FROM {table}",
-
-    // Delimiter for query results: "," for CSV, "\t" for TSV
+    "scratchpad_default_query_template": "SELECT *\nFROM {table}\nLIMIT 100;",
     "export_delimiter": ",",
-
-    // Maximum character width for any single column when aligning (0 = unlimited)
+    "preferred_csv_syntax": "",
     "align_max_col_width": 120,
-
-    // Preferred syntax path for result buffers (leave empty for auto-detection)
-    "preferred_csv_syntax": ""
+    "scratchpad_mode": "panel",
+    "scratchpad_split_ratio": 0.35
 }
 ```
 
@@ -121,4 +129,4 @@ From the repository root, run:
 ```
 
 ### Manual
-Copy this `RapscallionSILTools` folder into your Sublime Text `Packages` directory (accessible via **Preferences > Browse Packages...**).
+Copy the `RapscallionSILTools` folder into your Sublime Text `Packages` directory (accessible via **Preferences > Browse Packages...**).

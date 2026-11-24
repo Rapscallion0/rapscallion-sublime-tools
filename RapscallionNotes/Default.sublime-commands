@@ -20,7 +20,15 @@
         "command": "create_note"
     },
     {
-        "caption": "Raps: Notes - Edit Template",
+        "caption": "Raps: Notes - Quick Append Timestamped Entry…",
+        "command": "rapscallion_notes_quick_append"
+    },
+    {
+        "caption": "Raps: Notes - Browse Workspace & Rule Notes…",
+        "command": "rapscallion_notes_browse"
+    },
+    {
+        "caption": "Raps: Notes - Edit Template & Path Rules",
         "command": "edit_rapscallion_template"
     }
 ]

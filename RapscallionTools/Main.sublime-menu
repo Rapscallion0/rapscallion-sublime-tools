@@ -10,12 +10,53 @@
                     {
                         "caption": "Decode Hex Characters (In Place)",
                         "command": "rapscallion_decode_hex",
-                        "args": { "to_new_tab": false, "pattern": "brace" }
+                        "args": { "to_new_tab": false }
                     },
                     {
                         "caption": "Decode Hex Characters (To New Tab)",
                         "command": "rapscallion_decode_hex",
-                        "args": { "to_new_tab": true, "pattern": "brace" }
+                        "args": { "to_new_tab": true }
+                    },
+                    {
+                        "caption": "Decode All Hex Formats (In Place)",
+                        "command": "rapscallion_decode_hex",
+                        "args": { "to_new_tab": false, "pattern": "all" }
+                    },
+                    {
+                        "caption": "Decode All Hex Formats (To New Tab)",
+                        "command": "rapscallion_decode_hex",
+                        "args": { "to_new_tab": true, "pattern": "all" }
+                    },
+                    { "caption": "-" },
+                    {
+                        "caption": "Insert Timestamp",
+                        "command": "insert_timestamp",
+                        "args": { "format": "[%Y-%m-%d %H:%M:%S] " }
+                    },
+                    {
+                        "caption": "Jump to First Search Match",
+                        "command": "jump_to_first_match"
+                    },
+                    {
+                        "caption": "Jump to Matching XML Tag",
+                        "command": "jump_xml_tag"
+                    },
+                    { "caption": "-" },
+                    {
+                        "caption": "Toggle Status Bar Info",
+                        "command": "rapscallion_toggle_status_bar"
+                    },
+                    {
+                        "caption": "Show Status Bar Details",
+                        "command": "rapscallion_show_status_details"
+                    },
+                    {
+                        "caption": "Save Folder Session",
+                        "command": "save_folder_session"
+                    },
+                    {
+                        "caption": "Restore Folder Session",
+                        "command": "restore_folder_session"
                     }
                 ]
             }

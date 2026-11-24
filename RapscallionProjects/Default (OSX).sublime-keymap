@@ -1,0 +1,20 @@
+[
+    // =========================================================================
+    // Rapscallion Projects: Key Chords (Prefix: Super+Alt+P)
+    // =========================================================================
+
+    { "keys": ["super+alt+p", "p"], "command": "rapscallion_projects_switch" },
+    { "keys": ["super+alt+p", "n"], "command": "rapscallion_projects_open_new_window" },
+    { "keys": ["super+alt+p", "m"], "command": "rapscallion_projects_toggle_manager" },
+    { "keys": ["super+alt+p", "c"], "command": "rapscallion_projects_create" },
+    { "keys": ["super+alt+p", "g"], "command": "rapscallion_projects_create_global" },
+    { "keys": ["super+alt+p", "a"], "command": "rapscallion_projects_save_file_set" },
+    { "keys": ["super+alt+p", "d"], "command": "rapscallion_projects_promote_file_folder" },
+    { "keys": ["super+alt+p", "w"], "command": "rapscallion_projects_open_loose_workspace" },
+    { "keys": ["super+alt+p", "f"], "command": "rapscallion_projects_manage_folders" },
+    { "keys": ["super+alt+p", "s"], "command": "rapscallion_projects_convert_scope" },
+    { "keys": ["super+alt+p", "r"], "command": "rapscallion_projects_manage_rules" },
+    { "keys": ["super+alt+p", "l"], "command": "rapscallion_projects_switch_previous" },
+    { "keys": ["super+alt+p", "e"], "command": "rapscallion_projects_edit_current" },
+    { "keys": ["super+alt+p", "t"], "command": "rapscallion_projects_explain_folder" }
+]

@@ -1,0 +1,206 @@
+{
+    // =========================================================================
+    // Auto-Creation & Storage Configuration
+    // =========================================================================
+
+    // Automatically attach or create a project when opening folder(s) without an active project.
+    "auto_create_enabled": true,
+
+    // Automatically attach an existing Local or matching Global project on folder open.
+    "auto_attach_existing": true,
+
+    // Behavior when an existing auto-created project's scope conflicts with a Whitelist rule:
+    //   "auto_migrate"  = Automatically migrate auto-created projects to the rule's target scope (Default)
+    //   "prompt"        = Ask whether to migrate to the rule's scope or keep existing
+    //   "keep_existing" = Attach the existing project without migrating
+    // Manually created projects (auto_created: false) are always preserved.
+    "reconcile_scope_on_rule_change": "auto_migrate",
+
+    // Relative subfolder inside an opened folder where Local projects are stored.
+    // Default ".sublime/project" keeps project/workspace files separated from Notes & Bookmarks.
+    "local_project_subfolder": ".sublime/project",
+
+    // Directory where Global .sublime-project files are stored.
+    // Leave empty ("") to use <Packages>/User/RapscallionProjects/projects/.
+    "global_projects_dir": "",
+
+    // When true, Global projects with a "group" are stored inside <global_projects_dir>/<group>/.
+    "global_group_subfolders": false,
+
+    // Policy when an opened folder does not match any Whitelist or Blacklist rule:
+    //   "global" = Auto-create a Global project (zero folder pollution, Default)
+    //   "local"  = Auto-create a Local project inside <folder>/.sublime/project/
+    //   "prompt" = Prompt the user to choose Global, Local, Ignore, or Blacklist
+    //   "ignore" = Do nothing
+    "unmatched_folder_policy": "global",
+
+    // When true and at least one whitelist rule is configured, unmatched folders are ignored
+    // instead of falling back to "unmatched_folder_policy".
+    "whitelist_strict_mode": false,
+
+    // Automatically exclude system temp folders, Windows system dir, node_modules, .git,
+    // Recycle Bin, and RapscallionZip temp cache directories.
+    "enable_builtin_blacklist": true,
+
+    // Rules for folders that should receive Local (.sublime/project/) projects.
+    // Entries may be path strings or objects:
+    //   {
+    //       "id": "rule_tickets",
+    //       "path": "D:/Work/Tickets",
+    //       "match_mode": "children",       // "any" | "children" | "direct_children" | "exact"
+    //       "local_subfolder": ".sublime/project",
+    //       "template": "ticket",
+    //       "group": "Tickets",
+    //       "tags": ["support"]
+    //   }
+    "local_whitelist": [],
+
+    // Rules for folders that should receive Global projects.
+    // Supports the same string or object format (plus "pattern" with glob or "re:..." regex).
+    "global_whitelist": [],
+
+    // Rules for folders/paths that should never auto-create projects.
+    "blacklist_rules": [],
+
+    // =========================================================================
+    // Single-File & Loose Files Workspace Configuration
+    // =========================================================================
+
+    // How opening a single file in a folderless window is handled:
+    //   "detect_or_loose_workspace" = Match known project first, else route to Loose Files (Default)
+    //   "detect_and_prompt"         = Match known project and prompt; leave unmatched standalone
+    //   "loose_workspace"           = Always route loose files to Loose Files Global workspace
+    //   "parent_folder_whitelisted" = Promote parent folder only if it matches a whitelist rule
+    //   "ignore"                    = Do not intercept single-file opens
+    "single_file_policy": "detect_or_loose_workspace",
+
+    // Action when a single opened file belongs to an existing registered/ancestor project:
+    //   "prompt"      = Show quick prompt (Open in Project / Loose Files / Keep Standalone)
+    //   "auto_open"   = Automatically open/switch into the matching project
+    //   "status_only" = Show a status bar hint only
+    "single_file_known_project_action": "prompt",
+
+    // Maximum ancestor directory levels to search upward for an existing Local project.
+    "single_file_ancestor_search_depth": 4,
+
+    // Enable the dedicated persistent "Loose Files" Global workspace for standalone files.
+    "loose_workspace_enabled": true,
+
+    // Display name of the dedicated Loose Files Global workspace.
+    "loose_workspace_name": "Loose Files",
+
+    // If a Loose Files window is already open, route new loose files into that window.
+    "loose_workspace_reuse_existing_window": true,
+
+    // Do not auto-route single files located inside blacklisted paths (e.g. %TEMP%).
+    "loose_workspace_ignore_blacklisted": true,
+
+    // =========================================================================
+    // Project Templates & Auto-Presets
+    // =========================================================================
+
+    // Detect marker files (e.g. pyproject.toml, package.json) when no rule template is specified.
+    "auto_detect_template": true,
+
+    // Fallback template key from "templates" below.
+    "default_template": "default",
+
+    // Named .sublime-project templates merged on creation.
+    "templates": {
+        "default": {
+            "folder_exclude_patterns": [".git", ".svn", ".hg", "__pycache__", ".DS_Store"],
+            "file_exclude_patterns": ["*.pyc", "*.pyo", "Thumbs.db"],
+            "settings": {},
+            "build_systems": []
+        },
+        "python": {
+            "folder_exclude_patterns": [".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", "*.egg-info", "dist", "build"],
+            "file_exclude_patterns": ["*.pyc", "*.pyo"],
+            "settings": {
+                "tab_size": 4,
+                "translate_tabs_to_spaces": true,
+                "rulers": [88, 100],
+                "trim_trailing_white_space_on_save": true
+            },
+            "build_systems": []
+        },
+        "node": {
+            "folder_exclude_patterns": [".git", "node_modules", "dist", ".next", "coverage"],
+            "file_exclude_patterns": [],
+            "settings": {
+                "tab_size": 2,
+                "translate_tabs_to_spaces": true,
+                "trim_trailing_white_space_on_save": true
+            },
+            "build_systems": []
+        },
+        "ticket": {
+            "folder_exclude_patterns": [".git", "__pycache__"],
+            "file_exclude_patterns": ["Thumbs.db"],
+            "settings": {},
+            "build_systems": []
+        }
+    },
+
+    // =========================================================================
+    // Git Awareness & Zero-Pollution Guard
+    // =========================================================================
+
+    // Treat unmatched folders containing a .git repo/worktree as Global projects automatically.
+    "git_repo_prefer_global": true,
+
+    // Behavior when creating a Local project inside a Git repository:
+    //   "prompt" = Ask whether to add .sublime/project/ to .git/info/exclude
+    //   "auto"   = Automatically add .sublime/project/ to .git/info/exclude
+    //   "off"    = Do not touch .git/info/exclude
+    "git_auto_exclude_local_files": "prompt",
+
+    // Display current Git branch badge in the HTML Project Manager.
+    "show_git_branch_in_manager": true,
+
+    // =========================================================================
+    // Migration, Discovery & Health Check
+    // =========================================================================
+
+    // Remove old .sublime-project/.sublime-workspace files after successful Local <-> Global migration.
+    "migration_remove_source_files": true,
+
+    // Additional root folders scanned recursively for existing Local .sublime-project files.
+    "discovery_roots": [],
+
+    // Maximum folder depth when scanning "discovery_roots".
+    "discovery_max_depth": 3,
+
+    // Run a non-blocking background discovery and health check after Sublime starts.
+    "auto_scan_on_startup": true,
+
+    // =========================================================================
+    // Manager UI & Status Bar
+    // =========================================================================
+
+    // How the HTML Project Manager opens:
+    //   "side_panel" = Docked side panel (coordinated with Bookmarks/Markdown)
+    //   "tab"        = Full editor tab dashboard
+    "manager_display_mode": "side_panel",
+
+    // Side of window when "manager_display_mode" is "side_panel" ("left" or "right").
+    "panel_side": "right",
+
+    // Default side panel width ratio (0.14 - 0.80).
+    "panel_width": 0.26,
+
+    // Minimum side panel width ratio before clamping.
+    "min_panel_ratio": 0.14,
+
+    // Persist resized panel width automatically.
+    "remember_panel_width": true,
+
+    // Show the active project name and scope in the Sublime Text status bar.
+    "show_status_bar_project": true,
+
+    // Format string for status bar indicator. Available tokens: {name}, {scope}, {kind}.
+    "status_bar_format": "Project: {name} [{scope}]",
+
+    // Show "Project: Unbound" in status bar when folders are open without a .sublime-project.
+    "status_bar_show_unbound": false
+}

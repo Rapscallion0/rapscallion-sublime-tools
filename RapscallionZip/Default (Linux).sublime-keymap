@@ -1,10 +1,33 @@
 [
     // =========================================================================
-    // Rapscallion Zip: Direct In-View Shortcuts (Preserved)
+    // Rapscallion Zip: Direct In-View Shortcuts
     // =========================================================================
     {
         "keys": ["enter"],
         "command": "rapscallion_activate_zip_item",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true }
+        ]
+    },
+    {
+        "keys": ["keypad_enter"],
+        "command": "rapscallion_activate_zip_item",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true }
+        ]
+    },
+    {
+        "keys": ["right"],
+        "command": "rapscallion_zip_expand_collapse",
+        "args": { "action": "expand" },
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true }
+        ]
+    },
+    {
+        "keys": ["left"],
+        "command": "rapscallion_zip_expand_collapse",
+        "args": { "action": "collapse" },
         "context": [
             { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true }
         ]
@@ -16,21 +39,47 @@
             { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true }
         ]
     },
+    {
+        "keys": ["escape"],
+        "command": "rapscallion_zip_clear_filter",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true },
+            { "key": "setting.zip_filter_query", "operator": "not_equal", "operand": "" }
+        ]
+    },
+    {
+        "keys": ["f5"],
+        "command": "rapscallion_zip_refresh",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "equal", "operand": true }
+        ]
+    },
 
     // =========================================================================
     // Rapscallion Zip: Key Chords (Prefix: Ctrl+Alt+Z)
     // =========================================================================
-
-    // Filter Current Archive Tree: Ctrl+Alt+Z, F
     {
         "keys": ["ctrl+alt+z", "f"],
         "command": "rapscallion_filter_zip"
     },
-
-    // Clear Extracted Zip Cache: Ctrl+Alt+Z, C
     {
         "keys": ["ctrl+alt+z", "c"],
         "command": "rapscallion_clear_zip_cache"
+    },
+    {
+        "keys": ["ctrl+alt+z", "e"],
+        "command": "rapscallion_zip_expand_all"
+    },
+    {
+        "keys": ["ctrl+alt+z", "w"],
+        "command": "rapscallion_zip_collapse_all"
+    },
+    {
+        "keys": ["ctrl+alt+z", "x"],
+        "command": "rapscallion_zip_extract_selected"
+    },
+    {
+        "keys": ["ctrl+alt+z", "y"],
+        "command": "rapscallion_zip_copy_inner_path"
     }
 ]
-

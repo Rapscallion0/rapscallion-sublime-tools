@@ -33,12 +33,23 @@
                                         }
                                     },
                                     {
-                                        "caption": "Edit Note Template…",
-                                        "command": "edit_rapscallion_template"
+                                        "caption": "-"
                                     },
                                     {
                                         "caption": "Create or Open Note",
                                         "command": "create_note"
+                                    },
+                                    {
+                                        "caption": "Quick Append Timestamped Entry…",
+                                        "command": "rapscallion_notes_quick_append"
+                                    },
+                                    {
+                                        "caption": "Browse Workspace & Rule Notes…",
+                                        "command": "rapscallion_notes_browse"
+                                    },
+                                    {
+                                        "caption": "Edit Note Template & Path Rules…",
+                                        "command": "edit_rapscallion_template"
                                     }
                                 ]
                             }

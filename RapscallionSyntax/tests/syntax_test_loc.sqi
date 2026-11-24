@@ -1,0 +1,30 @@
+; SYNTAX TEST "Packages/RapscallionSyntax/LOC.sublime-syntax"
+; Tests for LOC SQL / SMS Macro syntax scoping
+
+-- SQL line comment @ignored_outside
+/* Multi-line
+   comment */
+
+@WIZINIT;
+@WIZRPL(BATCH=@DBGEN(F902,1));
+ŽWIZSET(LOC_DATE=@DSDF);
+®dbHot(HOT_IDX, F01);
+©VAR_NAME;
+
+CREATE TABLE TEMP_RPT (
+    ID INT,
+    LABEL VARCHAR(50)
+);
+
+SELECT
+    CASE
+        WHEN ID > 0 THEN RIGHT(LABEL, 4)
+        ELSE 'N/A'
+    END AS SUFFIX,
+    @WIZGET(BATCH) AS BAT
+FROM TEMP_RPT
+RIGHT JOIN OTHER_TAB ON OTHER_TAB.ID = TEMP_RPT.ID
+WHERE CREATED_ON = '@DSWD-001'
+BEGIN
+    SELECT COUNT(*) - 1, ID % 2 FROM TEMP_RPT;
+END;

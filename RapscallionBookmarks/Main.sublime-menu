@@ -25,6 +25,10 @@
                                         "command": "rapscallion_set_named_bookmark"
                                     },
                                     {
+                                        "caption": "Tag Bookmark at Cursor…",
+                                        "command": "rapscallion_tag_bookmark"
+                                    },
+                                    {
                                         "caption": "-"
                                     },
                                     {
@@ -41,6 +45,10 @@
                                     {
                                         "caption": "Quick Panel",
                                         "command": "rapscallion_quick_bookmarks"
+                                    },
+                                    {
+                                        "caption": "Filter by Category…",
+                                        "command": "rapscallion_filter_bookmarks_by_category"
                                     },
                                     {
                                         "caption": "Toggle Bottom Panel",
@@ -73,7 +81,7 @@
                                         "command": "edit_settings",
                                         "args": {
                                             "base_file": "${packages}/RapscallionBookmarks/RapscallionBookmarks.sublime-settings",
-                                            "default": "{\n    $0\n}\n"
+                                            "default": "{\n\t$0\n}\n"
                                         }
                                     },
                                     {
@@ -81,7 +89,7 @@
                                         "command": "edit_settings",
                                         "args": {
                                             "base_file": "${packages}/RapscallionBookmarks/Default ($platform).sublime-keymap",
-                                            "default": "[\n    $0\n]\n"
+                                            "default": "[\n\t$0\n]\n"
                                         }
                                     }
                                 ]

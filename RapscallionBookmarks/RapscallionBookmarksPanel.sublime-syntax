@@ -18,7 +18,7 @@ contexts:
     - match: '\[(MISSING)\]'
       scope: invalid.illegal.missing.rapscallion
 
-    - match: '^([^\s\t].*):$'
+    - match: '^([^\s\t].*?)(?:\s+\[MISSING\])?:$'
       captures:
         1: entity.name.filename.rapscallion
 

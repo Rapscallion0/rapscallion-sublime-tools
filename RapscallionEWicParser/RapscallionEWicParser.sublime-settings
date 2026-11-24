@@ -6,11 +6,13 @@
     "report_destination": "markdown",
 
     // Backward-compatibility alias for "both"
-    // If auto_open_in_browser is true and report_destination is not set, behaves as "both"
     "auto_open_in_browser": false,
 
     // Whether to automatically copy the clean Markdown balance reconciliation table to the system clipboard
     "auto_copy_to_clipboard": true,
+
+    // Enable inline hover cards in POS log files (TLV balances, UPC lookup, response codes) and WIC reports
+    "enable_log_hover": true,
 
     // Default fallback state code when none can be inferred from log tokens
     "default_state": "NZ",

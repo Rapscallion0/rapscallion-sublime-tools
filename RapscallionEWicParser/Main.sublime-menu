@@ -10,24 +10,30 @@
                 "id": "package-settings",
                 "children": [
                     {
-                        "caption": "Rapscallion E-WIC Parser",
-                        "id": "rapscallion-ewic-parser",
+                        "caption": "Rapscallion Tools",
+                        "id": "rapscallion-tools",
                         "children": [
                             {
-                                "caption": "Settings",
-                                "command": "edit_settings",
-                                "args": {
-                                    "base_file": "${packages}/RapscallionEWicParser/RapscallionEWicParser.sublime-settings",
-                                    "default": "{\n\t$0\n}\n"
-                                }
-                            },
-                            {
-                                "caption": "Key Bindings",
-                                "command": "edit_settings",
-                                "args": {
-                                    "base_file": "${packages}/RapscallionEWicParser/Default ($platform).sublime-keymap",
-                                    "default": "[\n\t$0\n]\n"
-                                }
+                                "caption": "E-WIC Log Parser",
+                                "id": "rapscallion-ewic-parser",
+                                "children": [
+                                    {
+                                        "caption": "Settings",
+                                        "command": "edit_settings",
+                                        "args": {
+                                            "base_file": "${packages}/RapscallionEWicParser/RapscallionEWicParser.sublime-settings",
+                                            "default": "{\n\t$0\n}\n"
+                                        }
+                                    },
+                                    {
+                                        "caption": "Key Bindings",
+                                        "command": "edit_settings",
+                                        "args": {
+                                            "base_file": "${packages}/RapscallionEWicParser/Default ($platform).sublime-keymap",
+                                            "default": "[\n\t$0\n]\n"
+                                        }
+                                    }
+                                ]
                             }
                         ]
                     }

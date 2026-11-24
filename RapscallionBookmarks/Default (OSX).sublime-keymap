@@ -63,6 +63,13 @@
         ]
     },
     {
+        "keys": ["backspace"],
+        "command": "rapscallion_panel_delete",
+        "context": [
+            { "key": "setting.rapscallion_bookmarks_panel", "operator": "equal", "operand": true }
+        ]
+    },
+    {
         "keys": ["r"],
         "command": "rapscallion_panel_rename",
         "context": [
@@ -88,52 +95,45 @@
     // Rapscallion Bookmarks: Key Chords (Prefix: Super+Alt+B)
     // =========================================================================
 
-    // Toggle Bookmark: Super+Alt+B, T
     {
         "keys": ["super+alt+b", "t"],
-        "command": "rapscallion_toggle_bookmark"
+        "command": "rapscallion_toggle_bookmark",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "not_equal", "operand": true }
+        ]
     },
-
-    // Add Named Bookmark: Super+Alt+B, N
     {
         "keys": ["super+alt+b", "n"],
-        "command": "rapscallion_set_named_bookmark"
+        "command": "rapscallion_set_named_bookmark",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "not_equal", "operand": true }
+        ]
     },
-
-    // Quick Panel Navigator: Super+Alt+B, Q
+    {
+        "keys": ["super+alt+b", "g"],
+        "command": "rapscallion_tag_bookmark",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "not_equal", "operand": true }
+        ]
+    },
     {
         "keys": ["super+alt+b", "q"],
         "command": "rapscallion_quick_bookmarks"
     },
-
-    // Toggle Bottom Bookmarks Panel: Super+Alt+B, P
+    {
+        "keys": ["super+alt+b", "f"],
+        "command": "rapscallion_filter_bookmarks_by_category"
+    },
     {
         "keys": ["super+alt+b", "p"],
         "command": "rapscallion_toggle_panel"
     },
-
-    // Toggle Side Panel: Super+Alt+B, S (Template)
-    // {
-    //     "keys": ["super+alt+b", "s"],
-    //     "command": "rapscallion_toggle_side_panel"
-    // },
-
-    // Clear Bookmarks in Current File: Super+Alt+B, C
     {
         "keys": ["super+alt+b", "c"],
         "command": "rapscallion_clear_file_bookmarks"
     },
-
-    // Clear All Bookmarks Across Project: Super+Alt+B, A (Template)
-    // {
-    //     "keys": ["super+alt+b", "a"],
-    //     "command": "rapscallion_clear_all_bookmarks"
-    // },
-
-    // Export Bookmarks to Markdown: Super+Alt+B, E
     {
         "keys": ["super+alt+b", "e"],
         "command": "rapscallion_export_markdown"
     }
 ]
-

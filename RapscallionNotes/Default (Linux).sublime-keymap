@@ -3,19 +3,22 @@
     // Rapscallion Notes: Key Chords (Prefix: Ctrl+Alt+N)
     // =========================================================================
 
-    // Create or Open Note: Ctrl+Alt+N, C
     {
         "keys": ["ctrl+alt+n", "c"],
         "command": "create_note"
     },
-
-    // Create or Open Note (Alias): Ctrl+Alt+N, N
     {
         "keys": ["ctrl+alt+n", "n"],
         "command": "create_note"
     },
-
-    // Edit Note Markdown Template: Ctrl+Alt+N, T
+    {
+        "keys": ["ctrl+alt+n", "a"],
+        "command": "rapscallion_notes_quick_append"
+    },
+    {
+        "keys": ["ctrl+alt+n", "b"],
+        "command": "rapscallion_notes_browse"
+    },
     {
         "keys": ["ctrl+alt+n", "t"],
         "command": "edit_rapscallion_template"

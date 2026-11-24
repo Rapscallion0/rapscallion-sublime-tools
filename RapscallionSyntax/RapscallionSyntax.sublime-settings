@@ -1,0 +1,12 @@
+{
+    // Automatically assign LOC.sublime-syntax to matching .sql files
+    "loc_sql_auto_detect": true,
+
+    // Glob/substring path patterns for automatic LOC assignment on .sql files
+    "loc_sql_path_patterns": [
+        "**/Office/**/*.sql"
+    ],
+
+    // Also auto-assign LOC syntax when .sql files contain @WIZ*/@db*/@FMT directives
+    "loc_sql_detect_directives": true
+}

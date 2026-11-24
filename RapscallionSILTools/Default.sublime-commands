@@ -40,8 +40,52 @@
         "command": "sil_query_presets"
     },
     {
+        "caption": "Raps: SIL - Save / Star SQL Query",
+        "command": "sil_save_query"
+    },
+    {
+        "caption": "Raps: SIL - Delete Saved SQL Query",
+        "command": "sil_delete_saved_query"
+    },
+    {
+        "caption": "Raps: SIL - Table Profile / Schema Summary",
+        "command": "sil_table_profile"
+    },
+    {
+        "caption": "Raps: SIL - Index Column in Cache",
+        "command": "sil_create_index"
+    },
+    {
+        "caption": "Raps: SIL - Cancel Running Query",
+        "command": "sil_cancel_query"
+    },
+    {
+        "caption": "Raps: SIL - Select Result Format (CSV / MD / TSV / JSON / SIL)",
+        "command": "sil_select_result_format"
+    },
+    {
+        "caption": "Raps: SIL - Set Max Result Rows…",
+        "command": "sil_set_max_result_rows"
+    },
+    {
         "caption": "Raps: SIL - Toggle Result Format (CSV / Markdown)",
         "command": "sil_toggle_result_format"
+    },
+    {
+        "caption": "Raps: SIL - Cycle Query Output Placement (Header / Footer / None)",
+        "command": "sil_cycle_query_output_placement"
+    },
+    {
+        "caption": "Raps: SIL - Toggle Keep Query Bar Open",
+        "command": "sil_toggle_keep_query_panel_open"
+    },
+    {
+        "caption": "Raps: SIL - Toggle Reuse Results Tab",
+        "command": "sil_toggle_reuse_results_tab"
+    },
+    {
+        "caption": "Raps: SIL - Reload / Clear SQLite Cache",
+        "command": "sil_clear_cache"
     },
     {
         "caption": "Raps: SIL - Toggle Field Hover",

@@ -93,6 +93,11 @@ def tokenize_sil_tuple(line):
     return (indent, tokens, suffix)
 
 
+def _is_comment_line(line_text):
+    stripped = line_text.strip()
+    return stripped.startswith("#") or stripped.startswith("--")
+
+
 def tokenize_csv_line(line):
     """Parses a CSV line, preserving leading indentation and trailing newline."""
     raw = line.rstrip('\r\n')
@@ -147,6 +152,9 @@ class SilAlignColumnsCommand(sublime_plugin.TextCommand):
             cur_text = view.substr(cur_line)
 
             is_sil_candidate = cur_text.lstrip().startswith('(')
+            if not is_sil_candidate and _is_comment_line(cur_text):
+                sublime.status_message("Rapscallion Tools: SIL - Cursor is on a comment line.")
+                return
 
             # Expand upwards and downwards to find contiguous block
             start_row, _ = view.rowcol(cur_line.begin())
@@ -160,7 +168,7 @@ class SilAlignColumnsCommand(sublime_plugin.TextCommand):
                     if not prev_text.lstrip().startswith('('):
                         break
                 else:
-                    if not prev_text.strip():
+                    if not prev_text.strip() or _is_comment_line(prev_text):
                         break
                 up_row -= 1
 
@@ -172,7 +180,7 @@ class SilAlignColumnsCommand(sublime_plugin.TextCommand):
                     if not next_text.lstrip().startswith('('):
                         break
                 else:
-                    if not next_text.strip():
+                    if not next_text.strip() or _is_comment_line(next_text):
                         break
                 down_row += 1
 
@@ -197,14 +205,23 @@ class SilAlignColumnsCommand(sublime_plugin.TextCommand):
                 break
             parsed_rows.append(toks)
 
-        # 3. If not all valid SIL tuples, try CSV
+        # 3. If not all valid SIL tuples, try CSV (preserving # / -- comments and blank lines untouched)
         if not is_sil:
-            parsed_rows = []
+            row_entries = []
+            csv_rows = []
             for lt in lines_text:
+                if not lt.strip() or _is_comment_line(lt):
+                    row_entries.append(("raw", lt))
+                    continue
                 c_toks = tokenize_csv_line(lt)
                 if c_toks is None:
+                    row_entries.append(("raw", lt))
                     continue
-                parsed_rows.append(c_toks)
+                row_entries.append(("csv", c_toks))
+                csv_rows.append(c_toks)
+            parsed_rows = csv_rows
+        else:
+            row_entries = [("sil", p) for p in parsed_rows]
 
         if not parsed_rows:
             sublime.status_message("Rapscallion Tools: SIL - Could not parse table columns on selected lines.")
@@ -223,7 +240,11 @@ class SilAlignColumnsCommand(sublime_plugin.TextCommand):
 
         # 5. Format aligned rows
         aligned_lines = []
-        for indent, tokens, suffix in parsed_rows:
+        for kind, data in row_entries:
+            if kind == "raw":
+                aligned_lines.append(data)
+                continue
+            indent, tokens, suffix = data
             formatted_tokens = []
             for c_idx in range(max_cols):
                 tok = tokens[c_idx] if c_idx < len(tokens) else ""
@@ -243,4 +264,4 @@ class SilAlignColumnsCommand(sublime_plugin.TextCommand):
         replacement_text = "\n".join(aligned_lines)
         view.replace(edit, full_region, replacement_text)
 
-        sublime.status_message(f"Rapscallion Tools: SIL - Aligned {len(aligned_lines)} rows across {max_cols} columns.")
+        sublime.status_message(f"Rapscallion Tools: SIL - Aligned {len(parsed_rows)} rows across {max_cols} columns.")

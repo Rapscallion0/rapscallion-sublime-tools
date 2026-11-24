@@ -1,0 +1,77 @@
+%YAML 1.2
+---
+name: SIL SQL
+hidden: true
+scope: source.sql.sil
+
+contexts:
+  main:
+    # Quoted Strings & Identifiers (matched before comments so -- or /* inside quotes stay strings)
+    - match: "'"
+      scope: punctuation.definition.string.begin.sql
+      push:
+        - meta_scope: string.quoted.single.sql
+        - match: "''"
+          scope: constant.character.escape.sql
+        - match: "'"
+          scope: punctuation.definition.string.end.sql
+          pop: true
+
+    - match: '"'
+      scope: punctuation.definition.string.begin.sql
+      push:
+        - meta_scope: string.quoted.double.sql
+        - match: '""'
+          scope: constant.character.escape.sql
+        - match: '"'
+          scope: punctuation.definition.string.end.sql
+          pop: true
+
+    - match: '`'
+      scope: punctuation.definition.string.begin.sql
+      push:
+        - meta_scope: string.quoted.other.sql
+        - match: '``'
+          scope: constant.character.escape.sql
+        - match: '`'
+          scope: punctuation.definition.string.end.sql
+          pop: true
+
+    # SQLite Single-Line Comments (-- with or without trailing space)
+    - match: '(--).*$'
+      scope: comment.line.double-dash.sql.sil markup.inserted.comment.sql.sil
+      captures:
+        1: punctuation.definition.comment.sql.sil
+
+    # SQLite Multi-Line Block Comments (/* ... */)
+    - match: '/\*'
+      scope: punctuation.definition.comment.begin.sql.sil comment.block.sql.sil markup.inserted.comment.sql.sil
+      push:
+        - meta_scope: comment.block.sql.sil markup.inserted.comment.sql.sil
+        - match: '\*/'
+          scope: punctuation.definition.comment.end.sql.sil
+          pop: true
+
+    # SQLite Built-in Functions
+    - match: '(?i)\b(COUNT|SUM|AVG|MIN|MAX|TOTAL|GROUP_CONCAT|ROUND|ABS|COALESCE|IFNULL|NULLIF|IIF|SUBSTR|SUBSTRING|LENGTH|OCTET_LENGTH|LOWER|UPPER|TRIM|LTRIM|RTRIM|REPLACE|INSTR|PRINTF|FORMAT|HEX|UNHEX|UNICODE|CHAR|TYPEOF|DATE|TIME|DATETIME|JULIANDAY|UNIXEPOCH|STRFTIME|RANDOM|ROW_NUMBER|RANK|DENSE_RANK|LAG|LEAD|FIRST_VALUE|LAST_VALUE|NTH_VALUE|NTILE|JSON|JSON_EXTRACT|JSON_ARRAY|JSON_OBJECT|JSON_TYPE)\b(?=\s*\()'
+      scope: support.function.sql
+
+    # SQLite Keywords
+    - match: '(?i)\b(SELECT|DISTINCT|ALL|FROM|WHERE|GROUP|BY|HAVING|ORDER|ASC|DESC|LIMIT|OFFSET|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|NATURAL|ON|USING|UNION|INTERSECT|EXCEPT|AS|AND|OR|NOT|IN|IS|NULL|LIKE|GLOB|MATCH|REGEXP|BETWEEN|CASE|WHEN|THEN|ELSE|END|EXISTS|CAST|COLLATE|WITH|RECURSIVE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|VIEW|INDEX|TEMP|TEMPORARY|IF|DROP|ALTER|ADD|COLUMN|RENAME|TO|PRAGMA|EXPLAIN|QUERY|PLAN|OVER|PARTITION|ROWS|RANGE|UNBOUNDED|PRECEDING|FOLLOWING|CURRENT|ROW|FILTER|NULLS|FIRST|LAST|TRUE|FALSE)\b'
+      scope: keyword.other.DML.sql
+
+    # SQLite Storage Types
+    - match: '(?i)\b(INTEGER|INT|TINYINT|SMALLINT|MEDIUMINT|BIGINT|REAL|DOUBLE|FLOAT|NUMERIC|DECIMAL|TEXT|VARCHAR|NVARCHAR|CHAR|NCHAR|CLOB|BLOB|BOOLEAN|DATETIME|TIMESTAMP)\b'
+      scope: storage.type.sql
+
+    # Numbers
+    - match: '\b\d+(?:\.\d+)?\b'
+      scope: constant.numeric.sql
+
+    # Operators
+    - match: '<>|!=|<=|>=|\|\||[=<>+\-*/%]'
+      scope: keyword.operator.sql
+
+    # Punctuation
+    - match: '[,;().]'
+      scope: punctuation.section.sql

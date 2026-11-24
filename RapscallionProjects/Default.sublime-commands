@@ -1,0 +1,86 @@
+[
+    {
+        "caption": "Raps: Projects - Switch Project…",
+        "command": "rapscallion_projects_switch"
+    },
+    {
+        "caption": "Raps: Projects - Open Project in New Window…",
+        "command": "rapscallion_projects_open_new_window"
+    },
+    {
+        "caption": "Raps: Projects - Toggle Project Manager",
+        "command": "rapscallion_projects_toggle_manager"
+    },
+    {
+        "caption": "Raps: Projects - Create Project from Current Window…",
+        "command": "rapscallion_projects_create"
+    },
+    {
+        "caption": "Raps: Projects - New Global Project…",
+        "command": "rapscallion_projects_create_global"
+    },
+    {
+        "caption": "Raps: Projects - Save Open Files as File-Set Global Project…",
+        "command": "rapscallion_projects_save_file_set"
+    },
+    {
+        "caption": "Raps: Projects - Promote Active File's Parent Folder…",
+        "command": "rapscallion_projects_promote_file_folder"
+    },
+    {
+        "caption": "Raps: Projects - Open Loose Files Workspace",
+        "command": "rapscallion_projects_open_loose_workspace"
+    },
+    {
+        "caption": "Raps: Projects - Toggle Loose Files Auto-Routing",
+        "command": "rapscallion_projects_toggle_loose_routing"
+    },
+    {
+        "caption": "Raps: Projects - Manage Project Folders / Files…",
+        "command": "rapscallion_projects_manage_folders"
+    },
+    {
+        "caption": "Raps: Projects - Convert Scope (Local <-> Global)…",
+        "command": "rapscallion_projects_convert_scope"
+    },
+    {
+        "caption": "Raps: Projects - Manage Whitelist / Blacklist Rules…",
+        "command": "rapscallion_projects_manage_rules"
+    },
+    {
+        "caption": "Raps: Projects - Switch to Previous Project",
+        "command": "rapscallion_projects_switch_previous"
+    },
+    {
+        "caption": "Raps: Projects - Edit Current Project File",
+        "command": "rapscallion_projects_edit_current"
+    },
+    {
+        "caption": "Raps: Projects - Explain Rule Match for Current Folder",
+        "command": "rapscallion_projects_explain_folder"
+    },
+    {
+        "caption": "Raps: Projects - Rescan & Verify All Projects",
+        "command": "rapscallion_projects_rescan"
+    },
+    {
+        "caption": "Raps: Projects - Apply Rules to Existing Auto-Created Projects",
+        "command": "rapscallion_projects_reconcile_rules"
+    },
+    {
+        "caption": "Raps: Projects - Settings",
+        "command": "edit_settings",
+        "args": {
+            "base_file": "${packages}/RapscallionProjects/RapscallionProjects.sublime-settings",
+            "default": "{\n\t$0\n}\n"
+        }
+    },
+    {
+        "caption": "Raps: Projects - Key Bindings",
+        "command": "edit_settings",
+        "args": {
+            "base_file": "${packages}/RapscallionProjects/Default ($platform).sublime-keymap",
+            "default": "[\n\t$0\n]\n"
+        }
+    }
+]

@@ -1,0 +1,39 @@
+[
+    { "caption": "-" },
+    {
+        "caption": "Rapscallion Projects",
+        "children": [
+            {
+                "caption": "Create Local Project Here",
+                "command": "rapscallion_projects_create",
+                "args": { "scope": "local", "dirs": [] }
+            },
+            {
+                "caption": "Create Global Project for Folder…",
+                "command": "rapscallion_projects_create_global",
+                "args": { "dirs": [] }
+            },
+            {
+                "caption": "Add Folder to Existing Global Project…",
+                "command": "rapscallion_projects_manage_folders",
+                "args": { "dirs": [] }
+            },
+            { "caption": "-" },
+            {
+                "caption": "Add to Local Whitelist",
+                "command": "rapscallion_projects_manage_rules",
+                "args": { "list_type": "local_whitelist", "dirs": [] }
+            },
+            {
+                "caption": "Add to Global Whitelist",
+                "command": "rapscallion_projects_manage_rules",
+                "args": { "list_type": "global_whitelist", "dirs": [] }
+            },
+            {
+                "caption": "Add to Blacklist",
+                "command": "rapscallion_projects_manage_rules",
+                "args": { "list_type": "blacklist_rules", "dirs": [] }
+            }
+        ]
+    }
+]

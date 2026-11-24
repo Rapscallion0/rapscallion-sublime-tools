@@ -1,13 +1,16 @@
 """Report Renderer for RapscallionEWicParser.
 
 Transforms Markdown audit reports into standalone GitHub-styled HTML documents
-with responsive tables, deduction badges, and print styling for web browser viewing.
+with responsive tables, deduction badges, status pills, and print styling for browsers.
 """
 
+import hashlib
 import html
 import os
+import pathlib
 import re
 import tempfile
+import time
 import webbrowser
 
 STANDALONE_BROWSER_CSS = """<style>
@@ -20,6 +23,10 @@ STANDALONE_BROWSER_CSS = """<style>
         --code-bg: #eff2f5;
         --badge-bg: #dafbe1;
         --badge-text: #1a7f37;
+        --warn-bg: #fff8c5;
+        --warn-text: #9a6700;
+        --err-bg: #ffebe9;
+        --err-text: #cf222e;
         --primary: #0969da;
     }
     @media (prefers-color-scheme: dark) {
@@ -32,6 +39,10 @@ STANDALONE_BROWSER_CSS = """<style>
             --code-bg: #1e242c;
             --badge-bg: rgba(46, 160, 67, 0.2);
             --badge-text: #3fb950;
+            --warn-bg: rgba(187, 128, 9, 0.25);
+            --warn-text: #e3b341;
+            --err-bg: rgba(248, 81, 73, 0.2);
+            --err-text: #ff7b72;
             --primary: #58a6ff;
         }
     }
@@ -113,12 +124,28 @@ STANDALONE_BROWSER_CSS = """<style>
     .text-right {
         text-align: right;
     }
-    .pill-deducted {
+    .pill-deducted, .pill-approved {
         font-weight: 600;
         padding: 0.2rem 0.5rem;
         border-radius: 12px;
         background-color: var(--badge-bg);
         color: var(--badge-text);
+        display: inline-block;
+    }
+    .pill-warn {
+        font-weight: 600;
+        padding: 0.2rem 0.5rem;
+        border-radius: 12px;
+        background-color: var(--warn-bg);
+        color: var(--warn-text);
+        display: inline-block;
+    }
+    .pill-err {
+        font-weight: 600;
+        padding: 0.2rem 0.5rem;
+        border-radius: 12px;
+        background-color: var(--err-bg);
+        color: var(--err-text);
         display: inline-block;
     }
     .btn-bar {
@@ -146,6 +173,29 @@ STANDALONE_BROWSER_CSS = """<style>
 </style>
 """
 
+_TABLE_SPLIT_RE = re.compile(r"(?<!\\)\|")
+_SEP_CELL_RE = re.compile(r"^:?-+:?$")
+_DEDUCT_PILL_RE = re.compile(r"\*\*(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?)\*\*")
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
+
+
+def _split_table_row(stripped_line: str):
+    inner = stripped_line[1:-1]
+    return [c.replace("\\|", "|").strip() for c in _TABLE_SPLIT_RE.split(inner)]
+
+
+def _parse_alignments(cells):
+    out = []
+    for cell in cells:
+        if cell.startswith(":") and cell.endswith(":"):
+            out.append("text-center")
+        elif cell.endswith(":"):
+            out.append("text-right")
+        else:
+            out.append("")
+    return out
+
 
 def _markdown_to_browser_html_body(markdown_text: str) -> str:
     """Convert Markdown audit report to standard <table> markup for web browsers."""
@@ -161,7 +211,6 @@ def _markdown_to_browser_html_body(markdown_text: str) -> str:
         line = lines[i]
         stripped = line.strip()
 
-        # Headings
         if stripped.startswith("# "):
             if in_table:
                 html_lines.append("</table>")
@@ -195,7 +244,6 @@ def _markdown_to_browser_html_body(markdown_text: str) -> str:
             i += 1
             continue
 
-        # Horizontal rule
         if stripped in ("---", "***", "___"):
             if in_table:
                 html_lines.append("</table>")
@@ -207,7 +255,6 @@ def _markdown_to_browser_html_body(markdown_text: str) -> str:
             i += 1
             continue
 
-        # Bullet list item
         if stripped.startswith("- ") or stripped.startswith("* "):
             if in_table:
                 html_lines.append("</table>")
@@ -219,36 +266,32 @@ def _markdown_to_browser_html_body(markdown_text: str) -> str:
             i += 1
             continue
 
-        # If not a bullet item but was in a list, close list
         if in_list and not (stripped.startswith("- ") or stripped.startswith("* ")):
             html_lines.append("</ul>")
             in_list = False
 
-        # Table rows
         if stripped.startswith("|") and stripped.endswith("|"):
-            raw_cells = [c.strip() for c in stripped[1:-1].split("|")]
+            raw_cells = _split_table_row(stripped)
 
             if not in_table:
                 in_table = True
                 table_header_parsed = False
                 alignments = []
+                # Peek separator row ahead so <th> receives proper text alignment classes
+                if i + 1 < len(lines):
+                    next_s = lines[i + 1].strip()
+                    if next_s.startswith("|") and next_s.endswith("|"):
+                        next_cells = _split_table_row(next_s)
+                        if next_cells and all(_SEP_CELL_RE.match(cell) for cell in next_cells):
+                            alignments = _parse_alignments(next_cells)
                 html_lines.append("<table>")
 
-            # Check if alignment row (e.g. | :---: | :--- | :---: |)
-            if all(re.match(r"^:?-+:?$", cell) for cell in raw_cells):
-                alignments = []
-                for cell in raw_cells:
-                    if cell.startswith(":") and cell.endswith(":"):
-                        alignments.append("text-center")
-                    elif cell.endswith(":"):
-                        alignments.append("text-right")
-                    else:
-                        alignments.append("")
+            if raw_cells and all(_SEP_CELL_RE.match(cell) for cell in raw_cells):
+                alignments = _parse_alignments(raw_cells)
                 i += 1
                 table_header_parsed = True
                 continue
 
-            # Header row
             if not table_header_parsed:
                 th_cells = []
                 for idx, cell in enumerate(raw_cells):
@@ -257,19 +300,16 @@ def _markdown_to_browser_html_body(markdown_text: str) -> str:
                     th_cells.append(f"<th{cls}>{_format_inline(cell)}</th>")
                 html_lines.append("<tr>" + "".join(th_cells) + "</tr>")
             else:
-                # Body row
                 td_cells = []
                 for idx, cell in enumerate(raw_cells):
                     align = alignments[idx] if idx < len(alignments) else ""
                     cls = f' class="{align}"' if align else ""
-                    formatted_cell = _format_inline(cell)
-                    td_cells.append(f"<td{cls}>{formatted_cell}</td>")
+                    td_cells.append(f"<td{cls}>{_format_inline(cell)}</td>")
                 html_lines.append("<tr>" + "".join(td_cells) + "</tr>")
 
             i += 1
             continue
 
-        # Non-table line
         if in_table:
             html_lines.append("</table>")
             in_table = False
@@ -288,24 +328,35 @@ def _markdown_to_browser_html_body(markdown_text: str) -> str:
 
 
 def _format_inline(text: str) -> str:
-    """Format inline markdown elements: bold, code, links, and deduction pills."""
-    # Escape HTML special characters
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """Format inline markdown elements: status pills, code spans, deduction pills, and bold text."""
+    escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-    # Highlighted deductions e.g. **-$18.00** or **18.00**
-    text = re.sub(
-        r'\*\*(-?\$?\d+(?:\.\d{2})?)\*\*',
-        r'<span class="pill-deducted">\1</span>',
-        text
-    )
+    # Protect inline code spans before bold/pill formatting
+    code_tokens = []
 
-    # General bold **text**
-    text = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', text)
+    def _stash_code(match):
+        inner = match.group(1)
+        idx = len(code_tokens)
+        if inner == "APPROVED":
+            code_tokens.append('<span class="pill-approved">APPROVED</span>')
+        elif inner == "PARTIAL":
+            code_tokens.append('<span class="pill-warn">PARTIAL</span>')
+        elif inner == "DECLINED":
+            code_tokens.append('<span class="pill-err">DECLINED</span>')
+        elif inner == "VOID / REVERSAL":
+            code_tokens.append('<span class="pill-warn">VOID / REVERSAL</span>')
+        else:
+            code_tokens.append(f"<code>{inner}</code>")
+        return f"\x00CODE{idx}\x00"
 
-    # Inline code `code`
-    text = re.sub(r'`([^`]+)`', r'<code>\1</code>', text)
+    escaped = _CODE_SPAN_RE.sub(_stash_code, escaped)
+    escaped = _DEDUCT_PILL_RE.sub(r'<span class="pill-deducted">\1</span>', escaped)
+    escaped = _BOLD_RE.sub(r"<strong>\1</strong>", escaped)
 
-    return text
+    for idx, replacement in enumerate(code_tokens):
+        escaped = escaped.replace(f"\x00CODE{idx}\x00", replacement)
+
+    return escaped
 
 
 def markdown_to_standalone_html(markdown_text: str, title: str = "WIC Audit Report") -> str:
@@ -328,15 +379,20 @@ def markdown_to_standalone_html(markdown_text: str, title: str = "WIC Audit Repo
 </html>"""
 
 
+def _build_browser_file_uri(file_path: str) -> str:
+    return pathlib.Path(file_path).resolve().as_uri()
+
+
 def open_in_browser(markdown_text: str, title: str = "WIC Audit Report") -> str:
     """Save standalone HTML to a temporary file and launch system default browser."""
     html_content = markdown_to_standalone_html(markdown_text, title=title)
     temp_dir = tempfile.gettempdir()
-    clean_title = re.sub(r'[^\w\-_\.]', '_', title)
-    file_path = os.path.join(temp_dir, f"{clean_title}.html")
+    clean_title = re.sub(r"[^\w\-_.]", "_", title) or "WIC_Audit_Report"
+    uniq = hashlib.sha1(f"{title}_{time.time()}".encode("utf-8")).hexdigest()[:8]
+    file_path = os.path.join(temp_dir, f"{clean_title}_{uniq}.html")
 
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(html_content)
 
-    webbrowser.open(f"file://{os.path.abspath(file_path)}")
+    webbrowser.open(_build_browser_file_uri(file_path))
     return file_path

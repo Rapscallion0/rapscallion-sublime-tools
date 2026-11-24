@@ -29,6 +29,55 @@
             { "key": "setting.is_sil_scratchpad", "operator": "equal", "operand": true }
         ]
     },
+    {
+        "keys": ["enter"],
+        "command": "sil_execute_query_bar",
+        "context": [
+            { "key": "setting.is_sil_query_bar", "operator": "equal", "operand": true },
+            { "key": "auto_complete_visible", "operator": "equal", "operand": false }
+        ]
+    },
+    {
+        "keys": ["keypad_enter"],
+        "command": "sil_execute_query_bar",
+        "context": [
+            { "key": "setting.is_sil_query_bar", "operator": "equal", "operand": true },
+            { "key": "auto_complete_visible", "operator": "equal", "operand": false }
+        ]
+    },
+    {
+        "keys": ["shift+enter"],
+        "command": "insert",
+        "args": { "characters": "\n" },
+        "context": [
+            { "key": "setting.is_sil_query_bar", "operator": "equal", "operand": true }
+        ]
+    },
+    {
+        "keys": ["up"],
+        "command": "sil_query_bar_history",
+        "args": { "direction": "prev" },
+        "context": [
+            { "key": "setting.is_sil_query_bar", "operator": "equal", "operand": true },
+            { "key": "auto_complete_visible", "operator": "equal", "operand": false }
+        ]
+    },
+    {
+        "keys": ["down"],
+        "command": "sil_query_bar_history",
+        "args": { "direction": "next" },
+        "context": [
+            { "key": "setting.is_sil_query_bar", "operator": "equal", "operand": true },
+            { "key": "auto_complete_visible", "operator": "equal", "operand": false }
+        ]
+    },
+    {
+        "keys": ["alt+g"],
+        "command": "sil_query_bar_pick_column",
+        "context": [
+            { "key": "setting.is_sil_query_bar", "operator": "equal", "operand": true }
+        ]
+    },
 
     // =========================================================================
     // Rapscallion SIL Tools: Key Chords (Prefix: Super+Alt+I)
@@ -62,6 +111,12 @@
     {
         "keys": ["super+alt+i", "s"],
         "command": "sil_open_scratchpad"
+    },
+
+    // Table Profile / Schema Summary: Super+Alt+I, T
+    {
+        "keys": ["super+alt+i", "t"],
+        "command": "sil_table_profile"
     },
 
     // Query Presets & History: Super+Alt+I, P

@@ -1,0 +1,42 @@
+[
+    {
+        "caption": "Rapscallion Tools",
+        "id": "rapscallion_tools_root",
+        "before": "diff",
+        "children": [
+            {
+                "caption": "SMS Script IntelliSense",
+                "id": "rapscallion_sms_script_submenu",
+                "children": [
+                    {
+                        "caption": "Cycle Macro Prefix (@ / ® / © / Ž)",
+                        "command": "sms_cycle_macro_prefix"
+                    },
+                    {
+                        "caption": "Go to Wizard Variable Definition",
+                        "command": "sms_goto_wizard_var_definition"
+                    },
+                    {
+                        "caption": "Test Date / @FMT Expression…",
+                        "command": "sms_test_expression"
+                    },
+                    {
+                        "caption": "Lint SMS Script Buffer",
+                        "command": "sms_lint_buffer"
+                    },
+                    {
+                        "caption": "-"
+                    },
+                    {
+                        "caption": "Open Reference (HTML Sheet)",
+                        "command": "sms_show_docs"
+                    },
+                    {
+                        "caption": "Toggle SMS Script in Current View",
+                        "command": "sms_toggle_view"
+                    }
+                ]
+            }
+        ]
+    }
+]

@@ -26,12 +26,12 @@
     {
         "caption": "Raps: Tools - Decode Hex Characters (In Place)",
         "command": "rapscallion_decode_hex",
-        "args": { "to_new_tab": false, "pattern": "brace" }
+        "args": { "to_new_tab": false }
     },
     {
         "caption": "Raps: Tools - Decode Hex Characters (To New Tab)",
         "command": "rapscallion_decode_hex",
-        "args": { "to_new_tab": true, "pattern": "brace" }
+        "args": { "to_new_tab": true }
     },
     {
         "caption": "Raps: Tools - Decode Hex Characters (All Formats - In Place)",
@@ -54,6 +54,10 @@
     {
         "caption": "Raps: Tools - Jump to Matching XML Tag",
         "command": "jump_xml_tag"
+    },
+    {
+        "caption": "Raps: Tools - Save Folder Session",
+        "command": "save_folder_session"
     },
     {
         "caption": "Raps: Tools - Restore Folder Session",

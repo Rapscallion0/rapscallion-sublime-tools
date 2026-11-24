@@ -12,6 +12,38 @@
         "command": "rapscallion_markdown_stop_browser_server"
     },
     {
+        "caption": "Raps: Markdown - Jump to Heading",
+        "command": "rapscallion_markdown_jump_heading"
+    },
+    {
+        "caption": "Raps: Markdown - Export Standalone HTML…",
+        "command": "rapscallion_markdown_export_html"
+    },
+    {
+        "caption": "Raps: Markdown - Toggle Task Checkbox",
+        "command": "rapscallion_markdown_toggle_task"
+    },
+    {
+        "caption": "Raps: Markdown - Toggle Bold (**)",
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "bold" }
+    },
+    {
+        "caption": "Raps: Markdown - Toggle Italic (*)",
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "italic" }
+    },
+    {
+        "caption": "Raps: Markdown - Toggle Inline Code (`)",
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "code" }
+    },
+    {
+        "caption": "Raps: Markdown - Toggle Strikethrough (~~)",
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "strike" }
+    },
+    {
         "caption": "Raps: Markdown - Settings",
         "command": "edit_settings",
         "args": {

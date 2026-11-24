@@ -16,6 +16,10 @@
                         "caption": "Add Named Bookmark…",
                         "command": "rapscallion_set_named_bookmark"
                     },
+                    {
+                        "caption": "Tag Bookmark at Cursor…",
+                        "command": "rapscallion_tag_bookmark"
+                    },
                     { "caption": "-" },
                     {
                         "caption": "Next Bookmark",
@@ -31,11 +35,15 @@
                         "command": "rapscallion_quick_bookmarks"
                     },
                     {
+                        "caption": "Filter Bookmarks by Category…",
+                        "command": "rapscallion_filter_bookmarks_by_category"
+                    },
+                    {
                         "caption": "Toggle Bottom Dock Panel",
                         "command": "rapscallion_toggle_panel"
                     },
                     {
-                        "caption": "Toggle Right Side Panel",
+                        "caption": "Toggle Side Panel (HTML Sheet)",
                         "command": "rapscallion_toggle_side_panel"
                     },
                     { "caption": "-" },
@@ -55,6 +63,5 @@
                 ]
             }
         ]
-    },
-    { "caption": "-" }
+    }
 ]

@@ -1,10 +1,4 @@
 [
-    // Direct shortcut (legacy compatibility)
-    {
-        "keys": ["ctrl+alt+w"],
-        "command": "ewic_parse_selection"
-    },
-
     // =========================================================================
     // Rapscallion E-WIC Parser: Key Chords (Prefix: Ctrl+Alt+W)
     // =========================================================================
@@ -21,16 +15,28 @@
         "command": "ewic_analyze_transaction_by_id"
     },
 
-    // Full Audit of Active Log File: Ctrl+Alt+W, A
+    // Audit All Transactions in Active Log File: Ctrl+Alt+W, A
     {
         "keys": ["ctrl+alt+w", "a"],
         "command": "ewic_audit_log"
+    },
+
+    // Jump to Transaction Quick Panel: Ctrl+Alt+W, J
+    {
+        "keys": ["ctrl+alt+w", "j"],
+        "command": "ewic_jump_to_transaction"
     },
 
     // View Report in Default Browser: Ctrl+Alt+W, B
     {
         "keys": ["ctrl+alt+w", "b"],
         "command": "ewic_view_report_in_browser"
+    },
+
+    // Export Audit (CSV / JSON): Ctrl+Alt+W, E
+    {
+        "keys": ["ctrl+alt+w", "e"],
+        "command": "ewic_export_report"
     },
 
     // Set Report Output Destination (Markdown / Browser / Both): Ctrl+Alt+W, D
@@ -49,6 +55,14 @@
     {
         "keys": ["ctrl+alt+w", "c"],
         "command": "ewic_clear_apl_cache"
+    },
+
+    // Jump to Log Line from WIC Audit Report row: Enter
+    {
+        "keys": ["enter"],
+        "command": "ewic_jump_to_report_line",
+        "context": [
+            { "key": "setting.is_ewic_report_view", "operator": "equal", "operand": true }
+        ]
     }
 ]
-

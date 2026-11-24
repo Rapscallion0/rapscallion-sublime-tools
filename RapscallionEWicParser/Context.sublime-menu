@@ -17,6 +17,10 @@
                         "command": "ewic_audit_log"
                     },
                     {
+                        "caption": "Jump to Transaction…",
+                        "command": "ewic_jump_to_transaction"
+                    },
+                    {
                         "caption": "Parse Selected Card Balances",
                         "command": "ewic_parse_selection"
                     },
@@ -30,6 +34,10 @@
                         "command": "ewic_view_report_in_browser"
                     },
                     {
+                        "caption": "Export Audit (CSV / JSON)…",
+                        "command": "ewic_export_report"
+                    },
+                    {
                         "caption": "Set Output Destination…",
                         "command": "ewic_set_report_destination"
                     },
@@ -41,6 +49,5 @@
                 ]
             }
         ]
-    },
-    { "caption": "-" }
+    }
 ]

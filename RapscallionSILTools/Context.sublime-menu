@@ -28,14 +28,50 @@
                         "caption": "Open SQL Query Scratchpad",
                         "command": "sil_open_scratchpad"
                     },
+                    {
+                        "caption": "Table Profile / Schema Summary",
+                        "command": "sil_table_profile"
+                    },
+                    {
+                        "caption": "Index Column in Cache",
+                        "command": "sil_create_index"
+                    },
                     { "caption": "-" },
                     {
                         "caption": "Query Presets & History",
                         "command": "sil_query_presets"
                     },
                     {
+                        "caption": "Save / Star SQL Query",
+                        "command": "sil_save_query"
+                    },
+                    {
+                        "caption": "Select Result Format (CSV / MD / TSV / JSON / SIL)",
+                        "command": "sil_select_result_format"
+                    },
+                    {
+                        "caption": "Set Max Result Rows…",
+                        "command": "sil_set_max_result_rows"
+                    },
+                    {
                         "caption": "Toggle Result Format (CSV / Markdown)",
                         "command": "sil_toggle_result_format"
+                    },
+                    {
+                        "caption": "Cycle Query Output Placement (Header / Footer / None)",
+                        "command": "sil_cycle_query_output_placement"
+                    },
+                    {
+                        "caption": "Toggle Keep Query Bar Open",
+                        "command": "sil_toggle_keep_query_panel_open"
+                    },
+                    {
+                        "caption": "Toggle Reuse Results Tab",
+                        "command": "sil_toggle_reuse_results_tab"
+                    },
+                    {
+                        "caption": "Reload / Clear SQLite Cache",
+                        "command": "sil_clear_cache"
                     },
                     {
                         "caption": "Toggle Field Hover Tooltips",

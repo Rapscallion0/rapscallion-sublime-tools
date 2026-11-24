@@ -34,10 +34,12 @@ CACHE_HEADERS = {}
 
 
 def is_sil_or_csv_view(view):
-    """Returns True only if view contains SIL data, .sil/.csv file, or SIL/CSV results tab."""
+    """Returns True only if view contains SIL data, .sil/.csv/.tsv file, or SIL/CSV results tab."""
     if not view or not view.is_valid():
         return False
     if view.settings().get("is_rapscallion_zip_view", False):
+        return False
+    if view.settings().get("is_sil_scratchpad", False) or view.settings().get("is_sil_query_bar", False):
         return False
 
     # 1. Scope check (fastest)
@@ -51,12 +53,12 @@ def is_sil_or_csv_view(view):
 
     # 3. File name check
     file_name = view.file_name() or ""
-    if file_name.lower().endswith((".sil", ".csv")):
+    if file_name.lower().endswith((".sil", ".csv", ".tsv")):
         return True
 
     # 4. Tab name check
     tab_name = view.name() or ""
-    if "Results.csv" in tab_name or "Frequency.csv" in tab_name:
+    if "Results.csv" in tab_name or "Results.tsv" in tab_name or "Frequency.csv" in tab_name:
         return True
 
     # 5. Sample text check
@@ -183,21 +185,40 @@ def parse_row_at_point(view, point):
     return col_index, field_name, matched_token
 
 
+def _is_csv_comment_or_blank(line_str):
+    stripped = line_str.strip()
+    return not stripped or stripped.startswith("#") or stripped.startswith("--")
+
+
+def find_csv_header_line_region(view):
+    """Finds the first non-comment, non-blank line region in a CSV view."""
+    size = view.size()
+    pt = 0
+    while pt < size:
+        line_reg = view.line(pt)
+        line_txt = view.substr(line_reg)
+        if not _is_csv_comment_or_blank(line_txt):
+            return line_reg
+        pt = line_reg.end() + 1
+    return view.line(0)
+
+
 def parse_csv_column_at_point(view, point):
-    """Detects (col_index, field_name) at point in a CSV view."""
+    """Detects (col_index, field_name) at point in a CSV view (skipping #/-- comment lines)."""
     try:
         line = view.line(point)
         line_str = view.substr(line)
-        header_line = view.substr(view.line(0))
+        if _is_csv_comment_or_blank(line_str):
+            return None, None
+
+        header_reg = find_csv_header_line_region(view)
+        header_line = view.substr(header_reg)
         reader = csv.reader([header_line])
         headers = next(reader, None)
         if not headers:
             return None, None
 
-        if line.begin() == 0:
-            rel_pt = point
-        else:
-            rel_pt = point - line.begin()
+        rel_pt = point - line.begin()
 
         in_quote = False
         col_idx = 0
@@ -213,6 +234,65 @@ def parse_csv_column_at_point(view, point):
         return col_idx, field_name
     except Exception:
         return None, None
+
+
+def get_table_name_at_point(view, point=None):
+    """Detects the active SQLite table name at `point` for a SIL or CSV view."""
+    if not view or not view.is_valid():
+        return "DATA"
+
+    pattern = r'(?is)CREATE\s+VIEW\s+(\w+)\s+AS\s+SELECT\b'
+    tables = []
+    if view.size() <= 2 * 1024 * 1024:
+        for reg in view.find_all(pattern):
+            m = re.match(pattern, view.substr(reg))
+            if m:
+                tables.append((reg.begin(), m.group(1).strip()))
+    else:
+        head_text = view.substr(sublime.Region(0, min(view.size(), 256 * 1024)))
+        for m in re.finditer(pattern, head_text):
+            tables.append((m.start(), m.group(1).strip()))
+
+    if tables:
+        chosen = tables[0][1]
+        if point is not None:
+            for begin, tname in tables:
+                if begin <= point:
+                    chosen = tname
+                else:
+                    break
+        return chosen
+
+    tab_name = view.name() or ""
+    if "Results." in tab_name:
+        base_name = re.sub(r'\s+Results\.(csv|md|tsv|json|sil)$', '', tab_name, flags=re.IGNORECASE).strip()
+        return (base_name + "_SUB") if base_name else "DATA"
+    return "DATA"
+
+
+def _format_ident(name):
+    if name and re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', name):
+        return name
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def build_hover_filter_sql(table_name, field_name, clean_val, has_quotes, negate=False):
+    """Builds a safe SQLite SELECT filter query from a hovered SIL/CSV cell value."""
+    tbl_ident = _format_ident(table_name or "DATA")
+    col_escaped = str(field_name).replace('"', '""')
+    col_ident = f'"{col_escaped}"'
+
+    if not clean_val and not has_quotes:
+        cond = f"{col_ident} IS NOT NULL AND {col_ident} <> ''" if negate else f"({col_ident} IS NULL OR {col_ident} = '')"
+    elif not has_quotes and re.match(r'^-?\d+(?:\.\d+)?$', clean_val):
+        op = "<>" if negate else "="
+        cond = f"{col_ident} {op} {clean_val}"
+    else:
+        op = "<>" if negate else "="
+        val_escaped = clean_val.replace("'", "''")
+        cond = f"{col_ident} {op} '{val_escaped}'"
+
+    return f"SELECT * FROM {tbl_ident} WHERE {cond};"
 
 
 def show_field_popup(view, point, col_index, field_name, raw_val):
@@ -233,6 +313,7 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
         settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
         show_val = settings.get("hover_show_value", True)
         max_len = settings.get("hover_max_value_length", 80)
+        show_actions = bool(settings.get("hover_show_actions", True))
 
         if show_val:
             display_val = clean_val if clean_val else "(empty)"
@@ -242,6 +323,20 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
             val_html = f'<div class="val" style="{val_style}">{html.escape(display_val)}</div>'
         else:
             val_html = ""
+
+        actions_html = ""
+        if show_actions:
+            actions_html = (
+                '<div class="actions">'
+                '<a class="act" href="action:filter_eq">Filter =</a>'
+                ' <span class="sep">|</span> '
+                '<a class="act" href="action:filter_ne">Filter !=</a>'
+                ' <span class="sep">|</span> '
+                '<a class="act" href="action:freq">Freq</a>'
+                ' <span class="sep">|</span> '
+                '<a class="act-copy" href="action:copy">Copy</a>'
+                '</div>'
+            )
 
         popup_html = f"""
         <body id="sil-hover">
@@ -269,21 +364,64 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
                     font-weight: bold;
                     margin-top: 3px;
                 }}
+                div.actions {{
+                    margin-top: 5px;
+                    padding-top: 4px;
+                    border-top: 1px solid color-mix(in srgb, var(--foreground) 15%, transparent);
+                    font-size: 10px;
+                }}
+                a.act {{
+                    color: var(--bluish);
+                    text-decoration: none;
+                    font-weight: bold;
+                }}
+                a.act-copy {{
+                    color: var(--greenish);
+                    text-decoration: none;
+                    font-weight: bold;
+                }}
+                span.sep {{
+                    color: color-mix(in srgb, var(--foreground) 35%, transparent);
+                }}
             </style>
             <div class="card">
                 <div class="header">
                     <b class="col-title">Col {safe_col}:</b><span class="field-name">{safe_field}</span>
                 </div>
                 {val_html}
+                {actions_html}
             </div>
         </body>
         """
+
+        def _on_navigate(href):
+            try:
+                view.hide_popup()
+                if href == "action:copy":
+                    sublime.set_clipboard(clean_val)
+                    sublime.status_message(f"Rapscallion Tools: SIL - Copied {field_name} value.")
+                elif href == "action:freq":
+                    view.run_command("sil_column_frequency", {"column_name": field_name})
+                elif href in ("action:filter_eq", "action:filter_ne"):
+                    negate = href == "action:filter_ne"
+                    tbl_name = get_table_name_at_point(view, point)
+                    sql = build_hover_filter_sql(tbl_name, field_name, clean_val, has_quotes, negate=negate)
+                    s = sublime.load_settings("RapscallionSILTools.sublime-settings")
+                    auto_run = bool(s.get("hover_filter_auto_run", True))
+                    view.run_command("sil_sqlite_query", {
+                        "initial_query": sql,
+                        "table_name": tbl_name,
+                        "auto_run": auto_run,
+                    })
+            except Exception as nav_err:
+                print(f"[Rapscallion Tools: SIL] Error in hover action: {nav_err}")
 
         view.show_popup(
             popup_html,
             location=point,
             flags=sublime.HIDE_ON_MOUSE_MOVE_AWAY,
-            max_width=450
+            max_width=480,
+            on_navigate=_on_navigate if show_actions else None,
         )
     except Exception as e:
         print(f"[Rapscallion Tools: SIL] Error in show_field_popup: {e}")
@@ -291,30 +429,39 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
 
 class SilFieldHoverListener(sublime_plugin.EventListener):
     def on_close(self, view):
-        CACHE_HEADERS.pop(view.id(), None)
+        try:
+            CACHE_HEADERS.pop(view.id(), None)
+        except Exception as e:
+            print(f"[Rapscallion Tools: SIL] Error in on_close: {e}")
 
     def on_post_save(self, view):
-        CACHE_HEADERS.pop(view.id(), None)
+        try:
+            CACHE_HEADERS.pop(view.id(), None)
+        except Exception as e:
+            print(f"[Rapscallion Tools: SIL] Error in on_post_save: {e}")
 
     def on_modified(self, view):
-        CACHE_HEADERS.pop(view.id(), None)
+        try:
+            CACHE_HEADERS.pop(view.id(), None)
+        except Exception as e:
+            print(f"[Rapscallion Tools: SIL] Error in on_modified: {e}")
 
     def on_selection_modified_async(self, view):
-        if not is_sil_or_csv_view(view):
-            view.erase_status("sil_col_indicator")
-            return
-
-        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
-        if not settings.get("status_bar_column_info", True):
-            view.erase_status("sil_col_indicator")
-            return
-
-        sel = view.sel()
-        if not sel or len(sel) == 0:
-            view.erase_status("sil_col_indicator")
-            return
-
         try:
+            if not is_sil_or_csv_view(view):
+                view.erase_status("sil_col_indicator")
+                return
+
+            settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+            if not settings.get("status_bar_column_info", True):
+                view.erase_status("sil_col_indicator")
+                return
+
+            sel = view.sel()
+            if not sel or len(sel) == 0:
+                view.erase_status("sil_col_indicator")
+                return
+
             pt = sel[0].b
             col_idx, field_name, _ = parse_row_at_point(view, pt)
             if col_idx is not None:
@@ -329,7 +476,10 @@ class SilFieldHoverListener(sublime_plugin.EventListener):
                         return
                 view.erase_status("sil_col_indicator")
         except (IndexError, Exception):
-            view.erase_status("sil_col_indicator")
+            try:
+                view.erase_status("sil_col_indicator")
+            except Exception:
+                pass
 
     def on_hover(self, view, point, hover_zone):
         try:

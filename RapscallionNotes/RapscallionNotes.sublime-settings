@@ -9,6 +9,9 @@
     // Automatically create/open notes for folders that do NOT match any rule in notes_path_rules
     "notes_auto_create_outside_rules": false,
 
+    // Pin the opened/created note as the first tab in its group
+    "notes_pin_first_tab": true,
+
     // Default subfolder within project root where notes are stored (leave empty "" for root)
     "notes_subfolder": ".sublime",
 
@@ -21,14 +24,14 @@
     // Configured technician name (if blank, detects current OS username)
     "default_tac_name": "",
 
-    // Path matching rules for custom per-folder templates, filenames, and subfolders
-    // Supports optional keys per rule: "path_prefix", "filename", "subfolder", "template"
-    "notes_path_rules": [
-        {
-            "path_prefix": "D:\\_Calls",
-            "filename": ".notes.md",
-            "subfolder": ".sublime",
-            "template": "Ticket#: ${ticket_number}\nDate Created: ${date} ${time}\nAssigned TAC: ${tac_name}\nCustomer: \nContact: \n\nNotes:\n\n"
-        }
-    ]
+    // Path matching rules for custom per-folder templates, filenames, and subfolders.
+    // Supported keys per rule: "path_prefix", "filename", "subfolder", "template"
+    // Example:
+    // {
+    //     "path_prefix": "~/Work/Tickets",
+    //     "filename": ".notes.md",
+    //     "subfolder": ".sublime",
+    //     "template": "Ticket#: ${ticket_number}\nDate Created: ${date} ${time}\nAssigned TAC: ${tac_name}\n\nNotes:\n\n"
+    // }
+    "notes_path_rules": []
 }

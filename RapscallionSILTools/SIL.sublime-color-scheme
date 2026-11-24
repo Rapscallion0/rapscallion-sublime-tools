@@ -72,6 +72,12 @@
             "name": "SIL Delimiters",
             "scope": "punctuation.separator.sequence.sil, punctuation.separator.sequence",
             "foreground": "#7F848E"
+        },
+        {
+            "name": "SIL SQL Comments",
+            "scope": "comment.line.double-dash.sql.sil, comment.block.sql.sil",
+            "foreground": "#6A9955",
+            "font_style": "italic"
         }
     ]
 }

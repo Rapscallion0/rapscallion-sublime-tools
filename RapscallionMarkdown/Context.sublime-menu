@@ -19,10 +19,24 @@
                     {
                         "caption": "Stop Live Browser Server",
                         "command": "rapscallion_markdown_stop_browser_server"
+                    },
+                    {
+                        "caption": "-"
+                    },
+                    {
+                        "caption": "Jump to Heading…",
+                        "command": "rapscallion_markdown_jump_heading"
+                    },
+                    {
+                        "caption": "Toggle Task Checkbox",
+                        "command": "rapscallion_markdown_toggle_task"
+                    },
+                    {
+                        "caption": "Export Standalone HTML…",
+                        "command": "rapscallion_markdown_export_html"
                     }
                 ]
             }
         ]
-    },
-    { "caption": "-" }
+    }
 ]

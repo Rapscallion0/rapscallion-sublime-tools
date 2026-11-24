@@ -16,5 +16,8 @@
     "browser_sync_scroll": true,
 
     // Highlight the block/line currently selected in the editor in both previews
-    "highlight_cursor_line": true
+    "highlight_cursor_line": true,
+
+    // Enable interactive table sort, filter popovers, search, and Copy CSV/MD in browser & HTML export
+    "browser_table_controls": true
 }

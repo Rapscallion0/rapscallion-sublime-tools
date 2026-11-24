@@ -24,6 +24,10 @@
         "command": "rapscallion_set_named_bookmark"
     },
     {
+        "caption": "Raps: Bookmarks - Tag Bookmark at Cursor…",
+        "command": "rapscallion_tag_bookmark"
+    },
+    {
         "caption": "Raps: Bookmarks - Next Bookmark in File",
         "command": "rapscallion_next_bookmark"
     },
@@ -42,6 +46,10 @@
     {
         "caption": "Raps: Bookmarks - Quick Panel (Jump / Search)",
         "command": "rapscallion_quick_bookmarks"
+    },
+    {
+        "caption": "Raps: Bookmarks - Filter by Category…",
+        "command": "rapscallion_filter_bookmarks_by_category"
     },
     {
         "caption": "Raps: Bookmarks - Toggle Bookmarks Panel",

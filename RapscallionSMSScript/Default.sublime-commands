@@ -1,0 +1,46 @@
+[
+    {
+        "caption": "Raps: SMS Script - Settings",
+        "command": "edit_settings",
+        "args": {
+            "base_file": "${packages}/RapscallionSMSScript/RapscallionSMSScript.sublime-settings",
+            "default": "{\n    $0\n}\n"
+        }
+    },
+    {
+        "caption": "Raps: SMS Script - Key Bindings",
+        "command": "edit_settings",
+        "args": {
+            "base_file": "${packages}/RapscallionSMSScript/Default ($platform).sublime-keymap",
+            "default": "[\n    $0\n]\n"
+        }
+    },
+    {
+        "caption": "Raps: SMS Script - Toggle in Current View",
+        "command": "sms_toggle_view"
+    },
+    {
+        "caption": "Raps: SMS Script - Cycle Macro Prefix (@ / ® / © / Ž)",
+        "command": "sms_cycle_macro_prefix"
+    },
+    {
+        "caption": "Raps: SMS Script - Test Date / FMT Expression…",
+        "command": "sms_test_expression"
+    },
+    {
+        "caption": "Raps: SMS Script - Go to Wizard Variable Definition",
+        "command": "sms_goto_wizard_var_definition"
+    },
+    {
+        "caption": "Raps: SMS Script - Lint Active Buffer",
+        "command": "sms_lint_buffer"
+    },
+    {
+        "caption": "Raps: SMS Script - Open Reference (HTML Sheet)",
+        "command": "sms_show_docs"
+    },
+    {
+        "caption": "Raps: SMS Script - Generate Markdown Docs",
+        "command": "sms_generate_docs"
+    }
+]

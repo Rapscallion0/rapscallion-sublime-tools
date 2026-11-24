@@ -33,6 +33,10 @@
                                         }
                                     },
                                     {
+                                        "caption": "Set Max Result Rows…",
+                                        "command": "sil_set_max_result_rows"
+                                    },
+                                    {
                                         "caption": "-"
                                     },
                                     {

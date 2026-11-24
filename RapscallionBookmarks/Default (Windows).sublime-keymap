@@ -88,49 +88,43 @@
     // Rapscallion Bookmarks: Key Chords (Prefix: Ctrl+Alt+B)
     // =========================================================================
 
-    // Toggle Bookmark: Ctrl+Alt+B, T
     {
         "keys": ["ctrl+alt+b", "t"],
-        "command": "rapscallion_toggle_bookmark"
+        "command": "rapscallion_toggle_bookmark",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "not_equal", "operand": true }
+        ]
     },
-
-    // Add Named Bookmark: Ctrl+Alt+B, N
     {
         "keys": ["ctrl+alt+b", "n"],
-        "command": "rapscallion_set_named_bookmark"
+        "command": "rapscallion_set_named_bookmark",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "not_equal", "operand": true }
+        ]
     },
-
-    // Quick Panel Navigator: Ctrl+Alt+B, Q
+    {
+        "keys": ["ctrl+alt+b", "g"],
+        "command": "rapscallion_tag_bookmark",
+        "context": [
+            { "key": "setting.is_rapscallion_zip_view", "operator": "not_equal", "operand": true }
+        ]
+    },
     {
         "keys": ["ctrl+alt+b", "q"],
         "command": "rapscallion_quick_bookmarks"
     },
-
-    // Toggle Bottom Bookmarks Panel: Ctrl+Alt+B, P
+    {
+        "keys": ["ctrl+alt+b", "f"],
+        "command": "rapscallion_filter_bookmarks_by_category"
+    },
     {
         "keys": ["ctrl+alt+b", "p"],
         "command": "rapscallion_toggle_panel"
     },
-
-    // Toggle Side Panel: Ctrl+Alt+B, S (Template)
-    // {
-    //     "keys": ["ctrl+alt+b", "s"],
-    //     "command": "rapscallion_toggle_side_panel"
-    // },
-
-    // Clear Bookmarks in Current File: Ctrl+Alt+B, C
     {
         "keys": ["ctrl+alt+b", "c"],
         "command": "rapscallion_clear_file_bookmarks"
     },
-
-    // Clear All Bookmarks Across Project: Ctrl+Alt+B, A (Template)
-    // {
-    //     "keys": ["ctrl+alt+b", "a"],
-    //     "command": "rapscallion_clear_all_bookmarks"
-    // },
-
-    // Export Bookmarks to Markdown: Ctrl+Alt+B, E
     {
         "keys": ["ctrl+alt+b", "e"],
         "command": "rapscallion_export_markdown"

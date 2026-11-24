@@ -1,22 +1,56 @@
+import datetime
+import html
+import os
+import subprocess
+import sys
+import urllib.parse
+
 import sublime
 import sublime_plugin
-import subprocess
-import os
-import sys
-import datetime
-import urllib.parse
-import shutil
-import html
 
 SETTINGS_FILE = "RapscallionTools.sublime-settings"
 
-ACTIVE_MEDIA_VIEWS = {}      # norm_path -> view.id()
-PERSISTENT_PHANTOMS = {}     # view.id() -> PhantomSet
+ACTIVE_MEDIA_VIEWS = {}      # (window_id, norm_path) -> view_id
+PERSISTENT_PHANTOMS = {}     # view_id -> PhantomSet
 APP_NAME_CACHE = {}          # ext -> app_name
+PENDING_MEDIA_LAUNCHES = set()  # {(window_id, norm_path)}
+
+
+def plugin_unloaded():
+    ACTIVE_MEDIA_VIEWS.clear()
+    PERSISTENT_PHANTOMS.clear()
+    APP_NAME_CACHE.clear()
+    PENDING_MEDIA_LAUNCHES.clear()
+
 
 def get_setting(key, default=None):
-    settings = sublime.load_settings(SETTINGS_FILE)
-    return settings.get(key, default)
+    return sublime.load_settings(SETTINGS_FILE).get(key, default)
+
+
+def _normalize_ext(ext):
+    if not isinstance(ext, str):
+        return ""
+    clean = ext.strip().lower()
+    if clean and not clean.startswith("."):
+        clean = "." + clean
+    return clean
+
+
+def _get_override_command(ext):
+    overrides = get_setting("external_app_overrides", {})
+    if not isinstance(overrides, dict):
+        return None
+    target_ext = _normalize_ext(ext)
+    if not target_ext:
+        return None
+    for k, val in overrides.items():
+        if _normalize_ext(k) == target_ext and val:
+            if isinstance(val, str):
+                return [val]
+            if isinstance(val, list) and val and all(isinstance(x, str) for x in val):
+                return list(val)
+    return None
+
 
 def get_windows_app_name(ext):
     try:
@@ -32,7 +66,9 @@ def get_windows_app_name(ext):
         if not prog_id:
             try:
                 with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, ext) as key:
-                    prog_id, _ = winreg.QueryValue(key, "")
+                    val = winreg.QueryValue(key, "")
+                    if isinstance(val, str):
+                        prog_id = val
             except OSError:
                 pass
 
@@ -43,7 +79,9 @@ def get_windows_app_name(ext):
         raw_cmd = None
         try:
             with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, shell_open_path) as key:
-                raw_cmd, _ = winreg.QueryValue(key, "")
+                val = winreg.QueryValue(key, "")
+                if isinstance(val, str):
+                    raw_cmd = val
         except OSError:
             pass
 
@@ -62,14 +100,12 @@ def get_windows_app_name(ext):
         pass
     return None
 
+
 def detect_default_app(file_path):
-    ext = os.path.splitext(file_path)[1].lower()
-    
-    # Check manual configuration override first
-    overrides = get_setting("external_app_overrides", {})
-    if ext in overrides and overrides[ext]:
-        override_exe = overrides[ext]
-        return os.path.splitext(os.path.basename(override_exe))[0].capitalize()
+    ext = _normalize_ext(os.path.splitext(file_path)[1])
+    override_cmd = _get_override_command(ext)
+    if override_cmd:
+        return os.path.splitext(os.path.basename(override_cmd[0]))[0].capitalize()
 
     if ext in APP_NAME_CACHE:
         return APP_NAME_CACHE[ext]
@@ -81,33 +117,54 @@ def detect_default_app(file_path):
             if detected and detected.lower() in ("windows", "system", "unknown"):
                 detected = None
         elif sys.platform.startswith("darwin"):
-            safe_path = file_path.replace("\\", "\\\\").replace('"', '\\"')
-            script = f'tell application "Finder" to set app_path to application file id (default application of (POSIX file "{safe_path}" as alias)) as text\nPOSIX path of app_path'
-            out = subprocess.check_output(["osascript", "-e", script], stderr=subprocess.DEVNULL).decode('utf-8', 'ignore').strip()
+            safe_path = (
+                file_path.replace("\r", "")
+                .replace("\n", "")
+                .replace("\\", "\\\\")
+                .replace('"', '\\"')
+            )
+            script = (
+                f'tell application "Finder" to set app_path to application file id '
+                f'(default application of (POSIX file "{safe_path}" as alias)) as text\n'
+                f"POSIX path of app_path"
+            )
+            out = (
+                subprocess.check_output(["osascript", "-e", script], stderr=subprocess.DEVNULL, timeout=3)
+                .decode("utf-8", "ignore")
+                .strip()
+            )
             if out:
-                app_name = os.path.basename(out.rstrip('/')).replace('.app', '')
+                app_name = os.path.basename(out.rstrip("/")).replace(".app", "")
                 if app_name.lower() not in ("finder", "system"):
                     detected = app_name
         else:
-            mime = subprocess.check_output(["xdg-mime", "query", "filetype", file_path], stderr=subprocess.DEVNULL).decode('utf-8', 'ignore').strip()
+            mime = (
+                subprocess.check_output(["xdg-mime", "query", "filetype", file_path], stderr=subprocess.DEVNULL, timeout=3)
+                .decode("utf-8", "ignore")
+                .strip()
+            )
             if mime:
-                desktop = subprocess.check_output(["xdg-mime", "query", "default", mime], stderr=subprocess.DEVNULL).decode('utf-8', 'ignore').strip()
+                desktop = (
+                    subprocess.check_output(["xdg-mime", "query", "default", mime], stderr=subprocess.DEVNULL, timeout=3)
+                    .decode("utf-8", "ignore")
+                    .strip()
+                )
                 if desktop:
-                    detected = desktop.replace('.desktop', '').capitalize()
+                    detected = desktop.replace(".desktop", "").capitalize()
     except Exception:
         pass
 
     APP_NAME_CACHE[ext] = detected
     return detected
 
+
 def launch_external(file_path):
     ext = os.path.splitext(file_path)[1].lower()
-    overrides = get_setting("external_app_overrides", {})
+    override_cmd = _get_override_command(ext)
 
-    if ext in overrides and overrides[ext]:
-        custom_bin = overrides[ext]
+    if override_cmd:
         try:
-            subprocess.Popen([custom_bin, file_path])
+            subprocess.Popen(override_cmd + [file_path])
             return
         except Exception as exc:
             print(f"[RapscallionTools] Custom override launch failed: {exc}")
@@ -122,68 +179,80 @@ def launch_external(file_path):
     except Exception as exc:
         print(f"[RapscallionTools] Launch failed: {exc}")
 
+
 def format_file_size(size_bytes):
-    for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
         if size_bytes < 1024.0:
             return f"{size_bytes:.1f} {unit}"
         size_bytes /= 1024.0
     return f"{size_bytes:.1f} PB"
 
+
 def on_phantom_click(href):
     if href.startswith("action:reopen?path="):
-        encoded_path = href.split("?path=", 1)[1]
-        target_path = urllib.parse.unquote(encoded_path)
-        if os.path.exists(target_path):
-            launch_external(target_path)
-    elif href.startswith("action:reveal?path="):
-        encoded_path = href.split("?path=", 1)[1]
-        target_path = urllib.parse.unquote(encoded_path)
-        folder = os.path.dirname(target_path)
-        if os.path.isdir(folder):
-            try:
-                if sys.platform.startswith("win"):
-                    subprocess.Popen(["explorer", f"/select,{target_path}"])
-                elif sys.platform.startswith("darwin"):
-                    subprocess.Popen(["open", "-R", target_path])
-                else:
-                    subprocess.Popen(["xdg-open", folder])
-            except Exception as exc:
-                print(f"[RapscallionTools] Reveal failed: {exc}")
-    elif href.startswith("action:copy?path="):
-        encoded_path = href.split("?path=", 1)[1]
-        target_path = urllib.parse.unquote(encoded_path)
-        sublime.set_clipboard(target_path)
-        sublime.status_message(f"[RapscallionTools] Copied path to clipboard")
+        target_path = urllib.parse.unquote(href.split("?path=", 1)[1])
 
-def build_card_html(file_path, app_name):
+        def _reopen():
+            if os.path.exists(target_path):
+                launch_external(target_path)
+
+        sublime.set_timeout_async(_reopen, 0)
+    elif href.startswith("action:reveal?path="):
+        target_path = urllib.parse.unquote(href.split("?path=", 1)[1])
+
+        def _reveal():
+            folder = os.path.dirname(target_path)
+            if os.path.isdir(folder):
+                try:
+                    if sys.platform.startswith("win"):
+                        norm_target = os.path.normpath(target_path)
+                        subprocess.Popen(["explorer", f"/select,{norm_target}"])
+                    elif sys.platform.startswith("darwin"):
+                        subprocess.Popen(["open", "-R", target_path])
+                    else:
+                        subprocess.Popen(["xdg-open", folder])
+                except Exception as exc:
+                    print(f"[RapscallionTools] Reveal failed: {exc}")
+
+        sublime.set_timeout_async(_reveal, 0)
+    elif href.startswith("action:copy?path="):
+        target_path = urllib.parse.unquote(href.split("?path=", 1)[1])
+        sublime.set_clipboard(target_path)
+        sublime.status_message("[RapscallionTools] Copied path to clipboard")
+
+
+def _read_media_metadata(file_path):
     file_size = "Unknown"
     modified_time = "Unknown"
-    if os.path.exists(file_path):
-        try:
-            stat = os.stat(file_path)
-            file_size = format_file_size(stat.st_size)
-            modified_time = datetime.datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %I:%M %p')
-        except OSError:
-            pass
+    try:
+        if os.path.exists(file_path):
+            st = os.stat(file_path)
+            file_size = format_file_size(st.st_size)
+            modified_time = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %I:%M %p")
+    except OSError:
+        pass
+    return file_size, modified_time
 
-    launched_time = datetime.datetime.now().strftime('%I:%M:%S %p')
+
+def build_card_html(file_path, app_name, file_size="Unknown", modified_time="Unknown"):
+    launched_time = datetime.datetime.now().strftime("%I:%M:%S %p")
     file_name_only = os.path.basename(file_path)
-    ext = os.path.splitext(file_name_only)[1].upper().replace('.', '')
+    ext = os.path.splitext(file_name_only)[1].upper().replace(".", "")
     encoded_path = urllib.parse.quote(file_path)
 
     safe_app_name = html.escape(app_name) if app_name else ""
     safe_file_name = html.escape(file_name_only)
     safe_file_path = html.escape(file_path)
     safe_ext = html.escape(ext)
-    safe_size = html.escape(file_size)
-    safe_modified = html.escape(modified_time)
+    safe_size = html.escape(str(file_size))
+    safe_modified = html.escape(str(modified_time))
     safe_launched = html.escape(launched_time)
 
-    if app_name:
+    if safe_app_name:
         subtitle_text = f"Opened in <b>{safe_app_name}</b>"
         app_row = f"""
             <div class="meta-row">
-                <div class="meta-label">External App</div>
+                <div class="meta-label">EXTERNAL APP</div>
                 <div class="meta-value"><b>{safe_app_name}</b></div>
             </div>
         """
@@ -200,14 +269,13 @@ def build_card_html(file_path, app_name):
                 background-color: var(--background);
                 color: var(--foreground);
                 font-family: system-ui, -apple-system, blinkmacsystemfont, "Segoe UI", roboto, sans-serif;
-                padding: 30px;
+                padding: 24px;
             }}
             .card {{
-                background-color: color-mix(in srgb, var(--foreground) 5%, var(--background));
-                border: 1px solid color-mix(in srgb, var(--foreground) 14%, var(--background));
+                background-color: color(var(--background) blend(var(--foreground) 95%));
+                border: 1px solid color(var(--foreground) blend(var(--background) 14%));
                 border-radius: 6px;
-                padding: 24px;
-                max-width: 650px;
+                padding: 20px;
             }}
             .badge {{
                 background-color: var(--accent);
@@ -226,36 +294,34 @@ def build_card_html(file_path, app_name):
             }}
             .subtitle {{
                 font-size: 12px;
-                color: color-mix(in srgb, var(--foreground) 60%, var(--background));
+                color: color(var(--foreground) blend(var(--background) 60%));
                 margin-bottom: 16px;
             }}
             .meta-list {{
                 margin-top: 10px;
-                margin-bottom: 20px;
-                border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, var(--background));
+                margin-bottom: 18px;
+                border-top: 1px solid color(var(--foreground) blend(var(--background) 12%));
             }}
             .meta-row {{
                 padding: 8px 0;
-                border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--background));
+                border-bottom: 1px solid color(var(--foreground) blend(var(--background) 10%));
             }}
             .meta-label {{
                 font-size: 11px;
                 font-weight: bold;
-                text-transform: uppercase;
-                color: color-mix(in srgb, var(--foreground) 55%, var(--background));
+                color: color(var(--foreground) blend(var(--background) 55%));
                 margin-bottom: 2px;
             }}
             .meta-value {{
                 font-size: 13px;
                 color: var(--foreground);
-                word-break: break-all;
             }}
             .actions {{
-                margin-top: 18px;
+                margin-top: 16px;
             }}
             .btn {{
                 display: inline-block;
-                padding: 8px 16px;
+                padding: 7px 14px;
                 background-color: var(--accent);
                 color: #ffffff;
                 text-decoration: none;
@@ -266,8 +332,8 @@ def build_card_html(file_path, app_name):
             }}
             .btn-secondary {{
                 display: inline-block;
-                padding: 8px 14px;
-                background-color: color-mix(in srgb, var(--foreground) 10%, var(--background));
+                padding: 7px 12px;
+                background-color: color(var(--foreground) blend(var(--background) 12%));
                 color: var(--foreground);
                 text-decoration: none;
                 border-radius: 4px;
@@ -284,19 +350,19 @@ def build_card_html(file_path, app_name):
             <div class="meta-list">
                 {app_row}
                 <div class="meta-row">
-                    <div class="meta-label">File Size</div>
+                    <div class="meta-label">FILE SIZE</div>
                     <div class="meta-value">{safe_size}</div>
                 </div>
                 <div class="meta-row">
-                    <div class="meta-label">Last Modified</div>
+                    <div class="meta-label">LAST MODIFIED</div>
                     <div class="meta-value">{safe_modified}</div>
                 </div>
                 <div class="meta-row">
-                    <div class="meta-label">Launched At</div>
+                    <div class="meta-label">LAUNCHED AT</div>
                     <div class="meta-value">{safe_launched}</div>
                 </div>
                 <div class="meta-row">
-                    <div class="meta-label">Full Path</div>
+                    <div class="meta-label">FULL PATH</div>
                     <div class="meta-value">{safe_file_path}</div>
                 </div>
             </div>
@@ -310,11 +376,11 @@ def build_card_html(file_path, app_name):
     </body>
     """
 
-def spawn_preview_tab(window, file_path, app_name=None):
+
+def _create_preview_tab(window, file_path, norm_path):
     if not window or not window.is_valid():
-        return
+        return None
     file_name_only = os.path.basename(file_path)
-    norm_path = os.path.abspath(file_path)
     key = (window.id(), norm_path)
 
     scratch = window.new_file()
@@ -328,80 +394,151 @@ def spawn_preview_tab(window, file_path, app_name=None):
 
     ACTIVE_MEDIA_VIEWS[key] = scratch.id()
 
-    html = build_card_html(file_path, app_name)
     p_set = sublime.PhantomSet(scratch, "rapscallion_media_phantom")
     phantom = sublime.Phantom(
         sublime.Region(0, 0),
-        html,
+        build_card_html(file_path, None),
         sublime.LAYOUT_BLOCK,
-        on_phantom_click
+        on_phantom_click,
     )
     p_set.update([phantom])
     PERSISTENT_PHANTOMS[scratch.id()] = p_set
     window.focus_view(scratch)
+    return scratch
+
+
+def _update_preview_tab(scratch, file_path, app_name, file_size, modified_time):
+    if not scratch or not scratch.is_valid():
+        return
+    p_set = PERSISTENT_PHANTOMS.get(scratch.id())
+    if p_set is None:
+        p_set = sublime.PhantomSet(scratch, "rapscallion_media_phantom")
+        PERSISTENT_PHANTOMS[scratch.id()] = p_set
+    html_body = build_card_html(file_path, app_name, file_size=file_size, modified_time=modified_time)
+    p_set.update([sublime.Phantom(sublime.Region(0, 0), html_body, sublime.LAYOUT_BLOCK, on_phantom_click)])
+
+
+def spawn_preview_tab(window, file_path, app_name=None, file_size="Unknown", modified_time="Unknown"):
+    scratch = _create_preview_tab(window, file_path, os.path.normcase(os.path.abspath(file_path)))
+    if scratch:
+        _update_preview_tab(scratch, file_path, app_name, file_size, modified_time)
+    return scratch
+
+
+def _is_transient_view(view, window):
+    sheet = view.sheet() if hasattr(view, "sheet") else None
+    if sheet and hasattr(sheet, "is_transient") and sheet.is_transient():
+        return True
+    if window and hasattr(window, "transient_view_in_group"):
+        try:
+            if window.transient_view_in_group(window.active_group()) == view:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _matches_media_extension(file_path, extensions):
+    if not isinstance(extensions, list) or not file_path:
+        return False
+    lower_name = file_path.lower()
+    valid_exts = []
+    for raw in extensions:
+        if isinstance(raw, str):
+            ext = raw.strip().lower()
+            if ext and not ext.startswith("."):
+                ext = "." + ext
+            if ext and len(ext) > 1:
+                valid_exts.append(ext)
+    return any(lower_name.endswith(ext) for ext in valid_exts)
+
 
 class RapscallionOpenExternalMediaListener(sublime_plugin.EventListener):
     def on_activated(self, view):
         try:
+            if not view or not view.is_valid():
+                return
             if not get_setting("open_external_media_enabled", True):
                 return
 
             file_path = view.file_name()
             if not file_path:
                 return
-
             if view.settings().get("rapscallion_bound_path"):
                 return
 
             extensions = get_setting("external_media_extensions", [])
-            lower_name = file_path.lower()
-            if not any(lower_name.endswith(ext.lower()) for ext in extensions):
+            if not _matches_media_extension(file_path, extensions):
                 return
 
             window = view.window() or sublime.active_window()
-            if not window:
+            if not window or not window.is_valid():
                 return
-            norm_path = os.path.abspath(file_path)
+
+            if get_setting("ignore_transient_media_previews", True) and _is_transient_view(view, window):
+                return
+
+            norm_path = os.path.normcase(os.path.abspath(file_path))
             key = (window.id(), norm_path)
 
             if key in ACTIVE_MEDIA_VIEWS:
                 target_id = ACTIVE_MEDIA_VIEWS[key]
                 for v in window.views():
                     if v.id() == target_id and v.is_valid():
-                        view.set_scratch(True)
-                        view.close()
                         window.focus_view(v)
+                        if view.id() != v.id() and view.is_valid():
+                            view.set_scratch(True)
+                            view.close()
                         if get_setting("relaunch_if_already_open", False):
-                            sublime.set_timeout_async(lambda: launch_external(norm_path), 0)
+                            sublime.set_timeout_async(lambda: launch_external(file_path), 0)
                         return
                 del ACTIVE_MEDIA_VIEWS[key]
 
-            view.set_scratch(True)
-            view.close()
+            if key in PENDING_MEDIA_LAUNCHES:
+                if view.is_valid():
+                    view.set_scratch(True)
+                    view.close()
+                return
 
-            def _launch_and_spawn():
-                launch_external(file_path)
-                app_name = detect_default_app(file_path)
-                sublime.set_timeout(lambda: spawn_preview_tab(window, file_path, app_name), 0)
+            PENDING_MEDIA_LAUNCHES.add(key)
+            # Create the placeholder scratch tab BEFORE closing the original view
+            scratch = _create_preview_tab(window, file_path, norm_path)
+            if view.is_valid() and (not scratch or view.id() != scratch.id()):
+                view.set_scratch(True)
+                view.close()
 
-            sublime.set_timeout_async(_launch_and_spawn, 0)
+            def _launch_and_update():
+                try:
+                    launch_external(file_path)
+                    app_name = detect_default_app(file_path)
+                    file_size, modified_time = _read_media_metadata(file_path)
+                    sublime.set_timeout(
+                        lambda: _update_preview_tab(scratch, file_path, app_name, file_size, modified_time),
+                        0,
+                    )
+                finally:
+                    sublime.set_timeout(lambda: PENDING_MEDIA_LAUNCHES.discard(key), 0)
+
+            sublime.set_timeout_async(_launch_and_update, 0)
         except Exception as e:
             print(f"[RapscallionTools] Error in media preview on_activated: {e}")
 
     def on_pre_close(self, view):
         try:
             vid = view.id()
-            if vid in PERSISTENT_PHANTOMS:
-                del PERSISTENT_PHANTOMS[vid]
+            PERSISTENT_PHANTOMS.pop(vid, None)
 
             bound_path = view.settings().get("rapscallion_bound_path")
             window = view.window()
-            if bound_path and window and (window.id(), bound_path) in ACTIVE_MEDIA_VIEWS:
-                del ACTIVE_MEDIA_VIEWS[(window.id(), bound_path)]
+            if bound_path and window:
+                key = (window.id(), bound_path)
+                ACTIVE_MEDIA_VIEWS.pop(key, None)
+                PENDING_MEDIA_LAUNCHES.discard(key)
             else:
-                for path, registered_vid in list(ACTIVE_MEDIA_VIEWS.items()):
+                for key, registered_vid in list(ACTIVE_MEDIA_VIEWS.items()):
                     if registered_vid == vid:
-                        del ACTIVE_MEDIA_VIEWS[path]
+                        del ACTIVE_MEDIA_VIEWS[key]
+                        PENDING_MEDIA_LAUNCHES.discard(key)
                         break
         except Exception as e:
             print(f"[RapscallionTools] Error in media preview on_pre_close: {e}")

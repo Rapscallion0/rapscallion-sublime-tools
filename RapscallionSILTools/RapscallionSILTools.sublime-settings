@@ -6,6 +6,12 @@
     "hover_show_value": true,
     "hover_max_value_length": 80,
 
+    // Show clickable Filter / Frequency / Copy action links in field hover popups
+    "hover_show_actions": true,
+
+    // Automatically run the query when clicking Filter = / Filter != in a hover popup
+    "hover_filter_auto_run": true,
+
     // =========================================================================
     // Status Bar Feedback
     // =========================================================================
@@ -45,11 +51,36 @@
     // Parse files and initialize SQLite on a background worker thread
     "async_ingestion": true,
 
+    // Cache ingested in-memory SQLite databases per open view until edited or closed
+    "cache_sqlite_ingestion": true,
+
+    // Maximum number of open views to keep cached in memory (LRU eviction; 0 = unlimited)
+    "cache_max_views": 5,
+
     // Batch size (rows) when inserting data into SQLite
     "ingestion_batch_size": 5000,
 
     // Number of sample rows inspected to infer SQLite data types (0 = all TEXT)
     "type_inference_sample_size": 100,
+
+    // =========================================================================
+    // Ingestion & Query Progress Notifications
+    // =========================================================================
+    // Visual progress indicator mode for ingestion, profiling, and long queries:
+    //   "panel"      - Compact minihtml progress card in bottom panel (auto-hides, never splits lines, Default)
+    //   "banner"     - In-editor Phantom card below top visible line + status bar
+    //   "popup"      - Floating minihtml toast at cursor + status bar
+    //   "status_bar" - Enhanced status bar telemetry only
+    "progress_display_mode": "panel",
+
+    // Delay (ms) before showing the visual banner/popup/panel (avoids flicker on fast/cached ops)
+    "progress_show_delay_ms": 200,
+
+    // Duration (ms) to flash the green "Ready" completion card after a visible operation finishes (0 = dismiss immediately)
+    "progress_completion_toast_ms": 1500,
+
+    // Show a persistent status bar badge (e.g. "SIL Ready: 142.5k rows") when the active view is cached in SQLite
+    "status_bar_cache_indicator": true,
 
     // =========================================================================
     // Multi-Table SIL Dump Handling
@@ -66,7 +97,37 @@
     // Output format for SQL queries and frequency distributions:
     //   "csv"      - Outputs to standard Results.csv (with Rainbow CSV coloring)
     //   "markdown" - Outputs to aligned GitHub-Flavored Markdown table Results.md
+    //   "tsv"      - Tab-separated values (ideal for direct Excel / Sheets paste)
+    //   "json"     - Structured JSON array (or object with query metadata)
+    //   "sil"      - Valid rainbow-highlighted @CREATE(...) subset .sil dump
     "default_result_format": "csv",
+
+    // Where to save the executed SQL query in the results buffer:
+    //   "header" - Top of the output file (default)
+    //   "footer" - Bottom of the output file
+    //   "none"   - Do not include the SQL query in the output
+    "query_output_placement": "header",
+
+    // Include execution metadata (Table, Row Count, Elapsed ms) with the saved query
+    "query_output_include_metadata": true,
+
+    // Persist query history and starred/saved queries across Sublime restarts
+    "persist_query_history": true,
+
+    // Maximum number of recent queries retained in history
+    "query_history_max": 50,
+
+    // Maximum rows returned into a results tab to protect UI on huge files (0 = unlimited)
+    "max_result_rows": 50000,
+
+    // When true, an explicit top-level SQL LIMIT clause overrides max_result_rows
+    "respect_explicit_sql_limit": true,
+
+    // Keep the Alt+Q SQL query bar open and focused after pressing Enter (Esc closes it)
+    "keep_query_panel_open": true,
+
+    // Reuse the same scratch Results tab when iterating queries on the same source file
+    "reuse_results_tab": true,
 
     // Default single-line query template for Alt+Q (supports {table} and {columns})
     "default_query_template": "SELECT * FROM {table}",

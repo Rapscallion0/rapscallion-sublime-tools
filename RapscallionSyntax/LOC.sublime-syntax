@@ -4,15 +4,13 @@ name: LOC
 file_extensions:
   - sqi
   - sqm
-  - sql
-file_include_patterns:
-  - "**/Office/**/*.sql"
-  - "*\\Office\\**\\*.sql"
 scope: source.sq
 
 contexts:
   main:
-    # Comments
+    # Line & block comments
+    - match: '--.*$'
+      scope: comment.line.double-dash.sq
     - match: '/\*'
       scope: punctuation.definition.comment.begin.sq
       push:
@@ -24,19 +22,20 @@ contexts:
     # Global macro rules so they match inside SQL blocks and anywhere else
     - include: macros
 
-    # Quoted Content Delimiters
+    # Quoted Content Delimiters (with macro interpolation inside quotes)
     - match: "'"
       scope: punctuation.definition.string.begin.sq
       push:
         - meta_scope: string.quoted.single.sq
         - match: "''"
           scope: constant.character.escape.sq
+        - include: macros
         - match: "'"
           scope: punctuation.definition.string.end.sq
           pop: true
 
-    # SQL Block Entry (Multi-line SQL contexts like CREATE TABLE / BEGIN ... END)
-    - match: '(?i)\b(CREATE\s+TABLE|DECLARE|BEGIN)\b'
+    # SQL Block Entry (BEGIN ... END)
+    - match: '(?i)\bBEGIN\b'
       scope: keyword.control.sql.sq
       push:
         - meta_scope: meta.embedded.block.sql.sq
@@ -45,13 +44,17 @@ contexts:
           pop: true
         - include: embedded-sql
 
+    # SQL Functions with parentheses (match before keywords so RIGHT(...) is not shadowed by RIGHT JOIN)
+    - match: '(?i)\b(COUNT|ISNULL|CAST|CONVERT|SUM|MAX|MIN|AVG|RIGHT|LEFT|STR|SUBSTRING|LEN|RTRIM|LTRIM|COALESCE)(?=\s*\()'
+      scope: support.function.sql.sq
+
     # Standard SQL Keywords
-    - match: '(?i)\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP\s+BY|HAVING|ORDER\s+BY|INSERT\s+INTO|VALUES|UPDATE|SET|DELETE|DROP\s+TABLE|WHILE|IF|AND|OR|NOT|IN|AS|CASE|WHEN|THEN|ELSE|EXISTS|LIKE|DISTINCT|IS|NULL)\b'
+    - match: '(?i)\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP\s+BY|HAVING|ORDER\s+BY|INSERT\s+INTO|VALUES|UPDATE|SET|DELETE|CREATE\s+TABLE|DROP\s+TABLE|DECLARE|WHILE|IF|END|AND|OR|NOT|IN|AS|CASE|WHEN|THEN|ELSE|EXISTS|LIKE|DISTINCT|IS|NULL)\b'
       scope: keyword.control.sql.sq
 
-    # SQL Types & Functions
-    - match: '(?i)\b(VARCHAR|INTEGER|DATETIME|FLOAT|MONEY|INT|CHAR|TEXT|COUNT|ISNULL|CAST|CONVERT|SUM|MAX|MIN|AVG|RIGHT|STR)\b'
-      scope: support.function.sql.sq
+    # SQL Types
+    - match: '(?i)\b(VARCHAR|INTEGER|DATETIME|FLOAT|MONEY|INT|CHAR|TEXT|NUMERIC|DECIMAL|BIT)\b'
+      scope: support.type.sql.sq
 
     # Field Identifiers (F1000, F254, etc.)
     - match: '\b[Ff]\d+\b'
@@ -66,30 +69,37 @@ contexts:
       scope: constant.numeric.sq
 
     # Operators & Punctuation
-    - match: '(=|<>|!=|<=|>=|<|>|\+|\*|/)'
+    - match: '(=|<>|!=|<=|>=|<|>|\+|-|\*|/|%)'
       scope: keyword.operator.sq
     - match: '[,;()]'
       scope: punctuation.section.sq
 
   macros:
-    # Macro Escape Characters (including legacy code-page encoding artifacts)
-    - match: '[Ž®娠庫圃容差]'
-      scope: punctuation.accessor.sq
-
     # Wizard Control Directives
-    - match: '(?i)(?:[Ž®娠庫圃容差])?@(WIZRPL|WIZSET|WIZINIT|WIZTARGET|WIZDISPLAY|MAP_DEPLOY|CMD_DEPLOY|MAC_DEPLOY|EXEC|WIZFIL|WIZMENU|WIZCLR|DBVIEW|IMPORT_SIL)\b'
-      scope: keyword.control.directive.sq
+    - match: '(?i)([Ž®©娠庫圃容差]@?|@)(WIZRESET|WIZRPL|WIZSET|WIZINIT|WIZTARGET|WIZDISPLAY|WIZEDIT|WIZDETAIL|WIZDATE|MAP_DEPLOY|CMD_DEPLOY|MAC_DEPLOY|EXEC|WIZFIL|WIZMENU|WIZCLR|DBVIEW|DBTABLE|MACSIL|UPDATE_BATCH|IMPORT_SIL)\b'
+      captures:
+        1: punctuation.accessor.sq
+        2: keyword.control.directive.sq
 
     # Built-in Wizard and Utility Functions
-    - match: '(?i)(?:[Ž®娠庫圃容差])?@(dbHot|fmt|wizGet|dbSelect|dbGen|wizIsBlank|dbRow|dbDct|dbZ|tools|macShort|winWait|WINMAIL)\b'
-      scope: support.function.sq
+    - match: '(?i)([Ž®©娠庫圃容差]@?|@)(dbHot|fmt|date|wizGet|wizExist|wizExistAll|dbSelect|dbGen|wizIsBlank|dbRow|dbDct|dbZ|tools|macShort|winWait|WINMAIL|STORE|TER)\b'
+      captures:
+        1: punctuation.accessor.sq
+        2: support.function.sq
 
-    # General Wizard Variables & Identifiers (explicitly scoped to variable.other.macro to distinguish from SQL keywords)
-    - match: '(?:[Ž®娠庫圃容差])?@[A-Za-z0-9_]+'
-      scope: variable.other.macro.sq
+    # General Wizard Variables & Identifiers
+    - match: '([Ž®©娠庫圃容差]@?|@)([A-Za-z0-9_]+(?:[+-][A-Za-z0-9_]+)?)'
+      captures:
+        1: punctuation.accessor.sq
+        2: variable.other.macro.sq
+
+    # Standalone Macro Escape Characters
+    - match: '[Ž®©娠庫圃容差]'
+      scope: punctuation.accessor.sq
 
   embedded-sql:
-    # Context rules for parsing inside multi-line SQL blocks safely
+    - match: '--.*$'
+      scope: comment.line.double-dash.sq
     - match: '/\*'
       scope: punctuation.definition.comment.begin.sq
       push:
@@ -104,18 +114,31 @@ contexts:
         - meta_scope: string.quoted.single.sq
         - match: "''"
           scope: constant.character.escape.sq
+        - include: macros
         - match: "'"
           scope: punctuation.definition.string.end.sq
           pop: true
-    - match: '(?i)\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP\s+BY|HAVING|ORDER\s+BY|INSERT\s+INTO|VALUES|UPDATE|SET|DELETE|DECLARE|WHILE|BEGIN|END|IF|AND|OR|NOT|IN|AS|CASE|WHEN|THEN|ELSE|EXISTS|LIKE|DISTINCT|IS|NULL|VARCHAR|INTEGER|DATETIME|FLOAT|MONEY|INT|CHAR|TEXT|COUNT|ISNULL|CAST|CONVERT|SUM|MAX|MIN|AVG|RIGHT|STR)\b'
+    # Nested BEGIN / CASE so inner END does not pop the outer SQL block
+    - match: '(?i)\b(BEGIN|CASE)\b'
       scope: keyword.control.sql.sq
+      push:
+        - match: '(?i)\bEND\b'
+          scope: keyword.control.sql.sq
+          pop: true
+        - include: embedded-sql
+    - match: '(?i)\b(COUNT|ISNULL|CAST|CONVERT|SUM|MAX|MIN|AVG|RIGHT|LEFT|STR|SUBSTRING|LEN|RTRIM|LTRIM|COALESCE)(?=\s*\()'
+      scope: support.function.sql.sq
+    - match: '(?i)\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP\s+BY|HAVING|ORDER\s+BY|INSERT\s+INTO|VALUES|UPDATE|SET|DELETE|CREATE\s+TABLE|DROP\s+TABLE|DECLARE|WHILE|IF|AND|OR|NOT|IN|AS|WHEN|THEN|ELSE|EXISTS|LIKE|DISTINCT|IS|NULL)\b'
+      scope: keyword.control.sql.sq
+    - match: '(?i)\b(VARCHAR|INTEGER|DATETIME|FLOAT|MONEY|INT|CHAR|TEXT|NUMERIC|DECIMAL|BIT)\b'
+      scope: support.type.sql.sq
     - match: '\b[Ff]\d+\b'
       scope: variable.parameter.sq
     - match: '(#|TMP_)[A-Za-z0-9_]+'
       scope: variable.other.table.sq
     - match: '\b\d+(?:\.\d+)?\b'
       scope: constant.numeric.sq
-    - match: '(=|<>|!=|<=|>=|<|>|\+|\*|/)'
+    - match: '(=|<>|!=|<=|>=|<|>|\+|-|\*|/|%)'
       scope: keyword.operator.sq
     - match: '[,;()]'
       scope: punctuation.section.sq

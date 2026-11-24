@@ -1,0 +1,82 @@
+[
+    {
+        "caption": "Project",
+        "mnemonic": "P",
+        "id": "project",
+        "children": [
+            { "caption": "-" },
+            {
+                "caption": "Rapscallion Projects",
+                "id": "rapscallion-projects-menu",
+                "children": [
+                    { "caption": "Switch Project…", "command": "rapscallion_projects_switch" },
+                    { "caption": "Open Project in New Window…", "command": "rapscallion_projects_open_new_window" },
+                    { "caption": "Switch to Previous Project", "command": "rapscallion_projects_switch_previous" },
+                    { "caption": "Toggle Project Manager", "command": "rapscallion_projects_toggle_manager" },
+                    { "caption": "-" },
+                    { "caption": "Create Project from Current Window…", "command": "rapscallion_projects_create" },
+                    { "caption": "New Global Project…", "command": "rapscallion_projects_create_global" },
+                    { "caption": "Save Open Files as File-Set Global Project…", "command": "rapscallion_projects_save_file_set" },
+                    { "caption": "Promote Active File's Parent Folder…", "command": "rapscallion_projects_promote_file_folder" },
+                    { "caption": "Open Loose Files Workspace", "command": "rapscallion_projects_open_loose_workspace" },
+                    { "caption": "-" },
+                    { "caption": "Manage Project Folders / Files…", "command": "rapscallion_projects_manage_folders" },
+                    { "caption": "Convert Scope (Local <-> Global)…", "command": "rapscallion_projects_convert_scope" },
+                    { "caption": "Edit Current Project File", "command": "rapscallion_projects_edit_current" },
+                    { "caption": "-" },
+                    { "caption": "Manage Whitelist / Blacklist Rules…", "command": "rapscallion_projects_manage_rules" },
+                    { "caption": "Explain Rule Match for Current Folder", "command": "rapscallion_projects_explain_folder" },
+                    { "caption": "Rescan & Verify All Projects", "command": "rapscallion_projects_rescan" },
+                    { "caption": "Apply Rules to Existing Auto-Created Projects", "command": "rapscallion_projects_reconcile_rules" }
+                ]
+            }
+        ]
+    },
+    {
+        "caption": "Preferences",
+        "mnemonic": "n",
+        "id": "preferences",
+        "children": [
+            {
+                "caption": "Package Settings",
+                "mnemonic": "P",
+                "id": "package-settings",
+                "children": [
+                    {
+                        "caption": "Rapscallion Tools",
+                        "id": "rapscallion-tools",
+                        "children": [
+                            {
+                                "caption": "Projects",
+                                "children": [
+                                    { "caption": "Switch Project…", "command": "rapscallion_projects_switch" },
+                                    { "caption": "Toggle Project Manager", "command": "rapscallion_projects_toggle_manager" },
+                                    { "caption": "Manage Whitelist / Blacklist Rules…", "command": "rapscallion_projects_manage_rules" },
+                                    { "caption": "Rescan & Verify All Projects", "command": "rapscallion_projects_rescan" },
+                                    { "caption": "Apply Rules to Existing Auto-Created Projects", "command": "rapscallion_projects_reconcile_rules" },
+                                    { "caption": "-" },
+                                    {
+                                        "caption": "Settings",
+                                        "command": "edit_settings",
+                                        "args": {
+                                            "base_file": "${packages}/RapscallionProjects/RapscallionProjects.sublime-settings",
+                                            "default": "{\n\t$0\n}\n"
+                                        }
+                                    },
+                                    {
+                                        "caption": "Key Bindings",
+                                        "command": "edit_settings",
+                                        "args": {
+                                            "base_file": "${packages}/RapscallionProjects/Default ($platform).sublime-keymap",
+                                            "default": "[\n\t$0\n]\n"
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+]

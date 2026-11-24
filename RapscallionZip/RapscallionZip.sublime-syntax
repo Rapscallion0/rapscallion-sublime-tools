@@ -15,7 +15,7 @@ contexts:
       scope: comment.line.rapscallion-zip
 
     # Table column header row
-    - match: '^(Name)\s+(Size)\s+(Compressed)\s+(Date)$'
+    - match: '^(Name)\s+(Size)\s+(Compressed)\s+(Date)\s*$'
       captures:
         1: entity.name.section.rapscallion-zip
         2: entity.name.section.rapscallion-zip
@@ -32,8 +32,8 @@ contexts:
         1: keyword.operator.logical.rapscallion-zip
         2: entity.name.section.rapscallion-zip
 
-    # File line: match icon and document name up to column alignment
-    - match: '^[ \t]*📄\s+(.+?)(?=\s+\d+(\.\d+)?\s*(B|KB|MB|GB|TB))'
+    # File line: match icon and document name up to trailing Size + Compressed + Date columns
+    - match: '^[ \t]*📄\s+(.+?)(?=\s+\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB)\s+\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*$)'
       captures:
         1: string.unquoted.rapscallion-zip
 

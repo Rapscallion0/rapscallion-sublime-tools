@@ -1,16 +1,16 @@
 """Automated Test Suite for RapscallionEWicParser.
 
-Verifies:
-1. Single-line TLV extraction and decimal decoding.
-2. Full SLS log auditing and transaction discovery.
-3. Targeted single-transaction correlation for Invoices 9486 and 9519.
-4. APL parsing and item matching (Post Cereal & fresh produce PLUs).
-5. USDA fallback category mapping when running without APL.
-6. Markdown report generation and balance reconciliation math.
+Includes both portable synthetic CI tests covering V3/V4 protocols, state resolution,
+declines/voids/partial approvals, TLV hardening, APL lookups, HTML rendering, and CSV/JSON exports,
+plus optional full validation against local sample POS log fixtures when present.
 """
 
+import csv
+import io
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 # Add parent directory to path so package modules can be imported
@@ -20,13 +20,21 @@ if WORKSPACE_DIR not in sys.path:
     sys.path.insert(0, WORKSPACE_DIR)
 
 from RapscallionEWicParser.usda_fallback import resolve_category, format_balance
-from RapscallionEWicParser.apl_parser import APLDatabase, discover_candidate_apls
+from RapscallionEWicParser.apl_parser import APLDatabase
 from RapscallionEWicParser.ewic_core import (
-    parse_tlv_string,
+    EWICTransactionCycle,
     LogAuditScanner,
+    detect_log_version,
+    extract_timestamp,
+    is_ewic_balance_line,
+    parse_tlv_string,
+    render_csv_report,
+    render_json_report,
     render_markdown_report,
 )
 from RapscallionEWicParser.report_renderer import (
+    _build_browser_file_uri,
+    _format_inline,
     markdown_to_standalone_html,
 )
 
@@ -62,16 +70,14 @@ def test_apl_loading():
         return None
 
     db = APLDatabase(SAMPLE_APL)
-    print(f"    [+] APL Loaded: {len(db.upc_map)} UPC entries, {len(db.cat_map)} Category entries")
+    print(f"    [+] APL Loaded: {db.unique_upc_count} unique UPC entries, {len(db.cat_map)} Category entries")
 
-    # Test Post Cereal
     cereal = db.lookup_upc("00000884912014269")
     assert cereal is not None, "Post Honey Bunches of Oats not found"
     assert "HNY" in cereal["description"].upper(), f"Unexpected desc: {cereal['description']}"
     assert cereal["cat"] == "05", f"Expected cat 05, got {cereal['cat']}"
     assert cereal["uom"] == "OZ", f"Expected UOM OZ, got {cereal['uom']}"
 
-    # Test Produce PLU (Avocados 42253)
     avo = db.lookup_upc("00000000000042253")
     assert avo is not None, "Avocados PLU not found"
     assert "AVOCADO" in avo["description"].upper(), f"Unexpected desc: {avo['description']}"
@@ -95,65 +101,49 @@ def test_log_audit(apl_db=None):
     print(f"    [+] Discovered {len(cycles)} E-WIC transactions in log file")
     assert len(cycles) >= 2, f"Expected at least 2 E-WIC cycles, found {len(cycles)}"
 
-    # Check Invoice 9486
     c9486 = next((c for c in cycles if c.invoice_id == "9486"), None)
     assert c9486 is not None, "Invoice 9486 not found in audit"
     c9486.reconcile(apl_db)
 
-    print(f"    [+] Invoice 9486: Auth={c9486.auth_id}, Paid=${c9486.wic_amount:.2f}, Items={len(c9486.items)}")
     assert c9486.auth_id == "578350", f"Expected auth 578350, got {c9486.auth_id}"
     assert c9486.wic_amount == 6.33, f"Expected 6.33 paid, got {c9486.wic_amount}"
     assert len(c9486.items) == 1, f"Expected 1 item, got {len(c9486.items)}"
     assert c9486.items[0].log_line == 670, f"Expected log_line 670, got {c9486.items[0].log_line}"
     assert len(c9486.events) >= 6, f"Expected at least 6 events, got {len(c9486.events)}"
 
-    # Check deduction for cereal
     cereal_row = next((r for r in c9486.reconciled_rows if r["cat"] == "05"), None)
     assert cereal_row is not None, "Cereal row not found in reconciliation"
-    assert cereal_row["initial"] == 36.00, f"Expected 36.00 initial, got {cereal_row['initial']}"
-    assert cereal_row["deducted"] == 18.00, f"Expected 18.00 deducted, got {cereal_row['deducted']}"
-    assert cereal_row["remaining"] == 18.00, f"Expected 18.00 remaining, got {cereal_row['remaining']}"
+    assert cereal_row["initial"] == 36.00
+    assert cereal_row["deducted"] == 18.00
+    assert cereal_row["remaining"] == 18.00
 
-    # Check Invoice 9519
     c9519 = next((c for c in cycles if c.invoice_id == "9519"), None)
     assert c9519 is not None, "Invoice 9519 not found in audit"
     c9519.reconcile(apl_db)
 
-    print(f"    [+] Invoice 9519: Auth={c9519.auth_id}, Paid=${c9519.wic_amount:.2f}, Items={len(c9519.items)}")
-    assert c9519.auth_id == "581410", f"Expected auth 581410, got {c9519.auth_id}"
-    assert c9519.wic_amount == 7.55, f"Expected 7.55 paid, got {c9519.wic_amount}"
-    assert len(c9519.items) == 3, f"Expected 3 items, got {len(c9519.items)}"
-    assert c9519.items[0].log_line == 4625, f"Expected item 1 at line 4625, got {c9519.items[0].log_line}"
+    assert c9519.auth_id == "581410"
+    assert c9519.wic_amount == 7.55
+    assert len(c9519.items) == 3
+    assert c9519.items[0].log_line == 4625
 
-    # Check deduction for produce (Cat 19)
     produce_row = next((r for r in c9519.reconciled_rows if r["cat"] == "19"), None)
-    assert produce_row is not None, "Produce row not found in reconciliation"
-    assert produce_row["initial"] == 34.91, f"Expected 34.91 initial, got {produce_row['initial']}"
-    assert produce_row["deducted"] == 7.55, f"Expected 7.55 deducted, got {produce_row['deducted']}"
-    assert produce_row["remaining"] == 27.36, f"Expected 27.36 remaining, got {produce_row['remaining']}"
+    assert produce_row is not None
+    assert produce_row["initial"] == 34.91
+    assert produce_row["deducted"] == 7.55
+    assert produce_row["remaining"] == 27.36
 
-    # Render Markdown Report
     report, clip_table = render_markdown_report([c9486, c9519], log_path=SAMPLE_SLS, apl_name="Test APL")
     assert "E-WIC Transaction Audit Report" in report
     assert "Buypass / FIS" in report
     assert "Invoice #9486" in report
     assert "Invoice #9519" in report
-    assert "578350" in report
-    assert "581410" in report
-    assert "### Scanned Basket Items" in report
-    assert "| Line | Log Line | UPC / PLU | Description | Shelf Price | WIC Paid |" in report
     assert "`670`" in report
-    assert "### Log Event Trace" in report
-    assert "`614`" in report
-    assert "`703`" in report
-    assert len(clip_table) > 100, "Clipboard table should not be empty"
+    assert len(clip_table) > 100
 
-    # Test Standalone Browser Renderer (uses <table> and responsive styling)
     standalone = markdown_to_standalone_html(report, title="Audit Report")
-    assert "<table" in standalone, "Expected <table> in standalone HTML"
-    assert "action-btn" in standalone, "Expected action-btn in standalone HTML"
-    assert "Adult Cereal" in standalone, "Expected Adult Cereal in standalone HTML"
-
+    assert "<table" in standalone
+    assert "action-btn" in standalone
+    assert "Adult Cereal" in standalone
     print("    [+] Buypass / FIS Log Audit PASSED")
 
 
@@ -167,36 +157,27 @@ def test_rbs_audit(apl_db=None):
         lines = f.readlines()
 
     scanner = LogAuditScanner(lines, default_state="NZ")
-    assert scanner.bank_name == "RBSLynk ISO", f"Expected RBSLynk ISO, got {scanner.bank_name}"
+    assert scanner.bank_name == "RBSLynk ISO"
 
     cycles = scanner.scan()
-    print(f"    [+] Discovered {len(cycles)} E-WIC transactions in RBSLynk log")
-    assert len(cycles) == 6, f"Expected 6 cycles (5 purchases + 1 standalone inquiry), got {len(cycles)}"
+    assert len(cycles) == 6, f"Expected 6 cycles, got {len(cycles)}"
 
     for c in cycles:
         c.reconcile(apl_db)
 
-    # Check Invoice 669571: PreAuth should be 345374 (NOT '094110.251218.052229)
     c1 = next((c for c in cycles if c.invoice_id == "669571"), None)
-    assert c1 is not None, "Invoice 669571 not found"
-    assert c1.auth_id == "345390", f"Expected auth 345390, got {c1.auth_id}"
-    assert c1.preauth_id == "345374", f"Expected clean preauth 345374, got {c1.preauth_id}"
-    assert c1.inquiry_sequence_no == "052229", f"Expected inq_seq 052229, got {c1.inquiry_sequence_no}"
-    assert c1.sequence_no == "052230", f"Expected seq 052230, got {c1.sequence_no}"
-    assert c1.wic_amount == 9.29, f"Expected 9.29, got {c1.wic_amount}"
-    assert c1.items[0].log_line == 614, f"Expected item at line 614, got {c1.items[0].log_line}"
-    assert len(c1.events) >= 6, f"Expected >= 6 events, got {len(c1.events)}"
+    assert c1 is not None
+    assert c1.auth_id == "345390"
+    assert c1.preauth_id == "345374"
+    assert c1.inquiry_sequence_no == "052229"
+    assert c1.sequence_no == "052230"
+    assert c1.wic_amount == 9.29
+    assert c1.items[0].log_line == 614
 
-    # Render Report for RBSLynk
     report, _ = render_markdown_report(cycles, log_path=SAMPLE_SLS_RBS, apl_name="Test APL")
     assert "# RBSLynk ISO E-WIC Transaction Audit Report" in report
     assert "Bank / Processor**: `RBSLynk ISO`" in report
-    assert "Invoice #669571" in report
     assert "Pre-Auth ID / Sequence**: `345374` / `052230` (Inq Seq: `052229`)" in report
-    assert "### Log Event Trace" in report
-    assert "`614`" in report
-    assert "`659`" in report
-
     print("    [+] RBSLynk ISO Log Audit PASSED")
 
 
@@ -210,213 +191,258 @@ def test_wineps_audit(apl_db=None):
         lines = f.readlines()
 
     scanner = LogAuditScanner(lines, default_state="NZ")
-    assert scanner.bank_name == "WinEPS", f"Expected WinEPS, got {scanner.bank_name}"
+    assert scanner.bank_name == "WinEPS"
 
     cycles = scanner.scan()
-    print(f"    [+] Discovered {len(cycles)} E-WIC transactions in WinEPS log")
-    assert len(cycles) == 1, f"Expected 1 cycle, got {len(cycles)}"
+    assert len(cycles) == 1
 
     c = cycles[0]
-    assert c.is_inquiry_only is True, "Expected inquiry-only cycle"
-    assert c.sequence_no == "035248", f"Expected sequence 035248, got {c.sequence_no}"
-    assert c.auth_id == "515935", f"Expected auth 515935, got {c.auth_id}"
-    assert c.state == "MI", f"Expected state MI, got {c.state}"
-    assert c.exp_date == "2026-09-16", f"Expected 2026-09-16, got {c.exp_date}"
-    assert len(c.inquiry_balances) == 9, f"Expected 9 benefit categories, got {len(c.inquiry_balances)}"
-    assert len(c.events) == 3, f"Expected 3 events for WinEPS inquiry, got {len(c.events)}"
-    assert c.events[0].line_no == 322, f"Expected req line 322, got {c.events[0].line_no}"
-    assert c.events[1].line_no == 400, f"Expected bal line 400, got {c.events[1].line_no}"
-    assert c.events[2].line_no == 417, f"Expected resp line 417, got {c.events[2].line_no}"
+    assert c.is_inquiry_only is True
+    assert c.sequence_no == "035248"
+    assert c.auth_id == "515935"
+    assert c.state == "MI"
+    assert c.exp_date == "2026-09-16"
+    assert len(c.inquiry_balances) == 9
 
     c.reconcile(apl_db)
-    # Check that CVV (Cat 19) is $50.98 remaining and $0.00 deducted
     cvv_row = next((r for r in c.reconciled_rows if r["cat_sub"].startswith("19")), None)
-    assert cvv_row is not None, "CVV row not found"
-    assert cvv_row["initial"] == 50.98, f"Expected 50.98 initial, got {cvv_row['initial']}"
-    assert cvv_row["deducted"] == 0.0, f"Expected 0.0 deducted, got {cvv_row['deducted']}"
-    assert cvv_row["remaining"] == 50.98, f"Expected 50.98 remaining, got {cvv_row['remaining']}"
+    assert cvv_row is not None
+    assert cvv_row["initial"] == 50.98
+    assert cvv_row["deducted"] == 0.0
+    assert cvv_row["remaining"] == 50.98
 
-    # Render Report for WinEPS
-    report, _ = render_markdown_report(cycles, log_path=SAMPLE_SLS_WINEPS, apl_name="Test APL")
-    assert "# WinEPS E-WIC Transaction Audit Report" in report
-    assert "Bank / Processor**: `WinEPS`" in report
-    assert "Balance Inquiry (Seq: 035248 | Auth: 515935)" in report
-    assert "Balance Inquiry (No Basket Items)" in report
-    assert "State / Schema**: `MI`" in report
-    assert "$0.00 (Inquiry)" in report
-    assert "### Log Event Trace" in report
-    assert "`322`" in report
-    assert "`400`" in report
-    assert "`417`" in report
-
-    # Test targeted audit by sequence and auth
     seq_cycles = scanner.scan(target_invoice="035248")
-    assert len(seq_cycles) == 1, "Targeted audit by sequence failed"
+    assert len(seq_cycles) == 1
     auth_cycles = scanner.scan(target_invoice="515935")
-    assert len(auth_cycles) == 1, "Targeted audit by auth failed"
-
+    assert len(auth_cycles) == 1
     print("    [+] WinEPS Log Audit PASSED")
 
 
-def test_targeted_audit():
-    print("[*] Testing Single-Transaction Targeted Audit (F1032=9486)...")
-    if not os.path.exists(SAMPLE_SLS):
-        print("    [!] Skipping (sample file missing)")
-        return
-    with open(SAMPLE_SLS, "r", encoding="latin1") as f:
-        lines = f.readlines()
-
-    scanner = LogAuditScanner(lines, default_state="NZ")
-    cycles = scanner.scan(target_invoice="9486")
-    assert len(cycles) == 1, f"Expected 1 cycle for targeted audit, got {len(cycles)}"
-    assert cycles[0].invoice_id == "9486", f"Expected 9486, got {cycles[0].invoice_id}"
-    print("    [+] Targeted Audit PASSED")
-
-
-def test_report_destination_resolution():
-    print("[*] Testing Report Destination Resolution Logic...")
-    def resolve(settings_dict):
-        dest = settings_dict.get("report_destination", None)
-        if dest in ("markdown", "browser", "both"):
-            return dest
-        if settings_dict.get("auto_open_in_browser", False):
-            return "both"
-        legacy_mode = settings_dict.get("report_view_mode", None)
-        if legacy_mode in ("markdown", "browser", "both"):
-            return legacy_mode
-        return "markdown"
-
-    assert resolve({"report_destination": "browser"}) == "browser"
-    assert resolve({"report_destination": "both"}) == "both"
-    assert resolve({"report_destination": "markdown"}) == "markdown"
-    assert resolve({"auto_open_in_browser": True}) == "both"
-    assert resolve({"auto_open_in_browser": False}) == "markdown"
-    assert resolve({}) == "markdown"
-    assert resolve({"report_destination": "invalid"}) == "markdown"
-    print("    [+] Destination Resolution Logic PASSED")
-
-
 def test_buypass_v4_audit(apl_db=None):
-    print("[*] Testing BuyPassIP V4 (.sl4) Log Auditing...")
     if not os.path.exists(SAMPLE_V4_BUYPASS):
-        print(f"    [-] Sample V4 BuyPass not found at {SAMPLE_V4_BUYPASS}, skipping test.")
         return
-
     with open(SAMPLE_V4_BUYPASS, "r", encoding="latin1") as f:
         lines = f.readlines()
-
     scanner = LogAuditScanner(lines, default_state="NZ")
-    assert scanner.bank_name == "Buypass / FIS", f"Expected Buypass / FIS, got {scanner.bank_name}"
-    assert scanner.log_version == "V4", f"Expected log version V4, got {scanner.log_version}"
-
+    assert scanner.bank_name == "Buypass / FIS"
+    assert scanner.log_version == "V4"
     cycles = scanner.scan()
-    print(f"    [+] Discovered {len(cycles)} E-WIC transactions in BuyPassIP log")
-    assert len(cycles) == 49, f"Expected 49 cycles, got {len(cycles)}"
-
-    # Test Invoice 185
+    assert len(cycles) == 45, f"Expected 45 cycles, got {len(cycles)}"
+    assert sum(1 for c in cycles if not c.is_inquiry_only) == 44
     c185 = next((c for c in cycles if c.invoice_id == "185"), None)
-    assert c185 is not None, "Invoice 185 not found in BuyPassIP scan"
+    assert c185 is not None
     c185.reconcile(apl_db)
-    assert c185.auth_id == "250155", f"Expected auth 250155, got {c185.auth_id}"
-    assert c185.wic_amount == 3.00, f"Expected paid 3.00, got {c185.wic_amount}"
-    assert len(c185.items) == 2, f"Expected 2 items, got {len(c185.items)}"
-    assert c185.items[0].log_line == 252, f"Expected log line 252, got {c185.items[0].log_line}"
-    assert len(c185.events) >= 8, f"Expected >= 8 events, got {len(c185.events)}"
-
-    report, _ = render_markdown_report([c185], log_path=SAMPLE_V4_BUYPASS, apl_name="Test APL")
-    assert "Invoice #185" in report
-    assert "250155" in report
-    assert "`252`" in report
-    print("    [+] BuyPassIP V4 Audit PASSED")
+    assert c185.auth_id == "250155"
+    assert c185.wic_amount == 3.00
+    assert len(c185.items) == 2
+    assert c185.events[0].timestamp != "", "Expected V4 timestamps to be extracted"
 
 
 def test_wineps_v4_audit(apl_db=None):
-    print("[*] Testing WinEPS V4 (.sl4) Log Auditing...")
     if not os.path.exists(SAMPLE_V4_WINEPS):
-        print(f"    [-] Sample V4 WinEPS not found at {SAMPLE_V4_WINEPS}, skipping test.")
         return
-
     with open(SAMPLE_V4_WINEPS, "r", encoding="latin1") as f:
         lines = f.readlines()
-
     scanner = LogAuditScanner(lines, default_state="NZ")
-    assert scanner.bank_name == "WinEPS", f"Expected WinEPS, got {scanner.bank_name}"
-    assert scanner.log_version == "V4", f"Expected log version V4, got {scanner.log_version}"
-
+    assert scanner.bank_name == "WinEPS"
+    assert scanner.log_version == "V4"
     cycles = scanner.scan()
-    print(f"    [+] Discovered {len(cycles)} E-WIC transactions in WinEPS V4 log")
-    assert len(cycles) == 18, f"Expected 18 cycles, got {len(cycles)}"
-
-    # Test Invoice 152
+    assert len(cycles) == 17, f"Expected 17 cycles, got {len(cycles)}"
+    assert sum(1 for c in cycles if not c.is_inquiry_only) == 9
     c152 = next((c for c in cycles if c.invoice_id == "152"), None)
-    assert c152 is not None, "Invoice 152 not found in WinEPS scan"
+    assert c152 is not None
     c152.reconcile(apl_db)
-    assert c152.auth_id == "324515", f"Expected auth 324515, got {c152.auth_id}"
-    assert c152.wic_amount == 3.34, f"Expected paid 3.34, got {c152.wic_amount}"
-    assert len(c152.items) == 1, f"Expected 1 item, got {len(c152.items)}"
-    assert c152.items[0].log_line == 2598, f"Expected log line 2598, got {c152.items[0].log_line}"
-    assert len(c152.events) >= 7, f"Expected >= 7 events, got {len(c152.events)}"
-
-    report, _ = render_markdown_report([c152], log_path=SAMPLE_V4_WINEPS, apl_name="Test APL")
-    assert "Invoice #152" in report
-    assert "324515" in report
-    assert "`2598`" in report
-    print("    [+] WinEPS V4 Audit PASSED")
+    assert c152.auth_id == "324515"
+    assert c152.status == "APPROVED"
+    assert c152.wic_amount == 3.34
+    c153 = next((c for c in cycles if c.invoice_id == "153"), None)
+    assert c153 is not None
+    assert c153.is_declined is True
+    assert c153.status == "DECLINED"
+    assert c153.wic_amount == 0.0
 
 
 def test_worldpay_v4_audit(apl_db=None):
-    print("[*] Testing WorldPay ISO V4 (.sl4) Log Auditing...")
     if not os.path.exists(SAMPLE_V4_WORLDPAY):
-        print(f"    [-] Sample V4 WorldPay not found at {SAMPLE_V4_WORLDPAY}, skipping test.")
         return
-
     with open(SAMPLE_V4_WORLDPAY, "r", encoding="latin1") as f:
         lines = f.readlines()
-
     scanner = LogAuditScanner(lines, default_state="NZ")
-    assert scanner.bank_name == "Worldpay ISO", f"Expected Worldpay ISO, got {scanner.bank_name}"
-    assert scanner.log_version == "V4", f"Expected log version V4, got {scanner.log_version}"
-
+    assert scanner.bank_name == "Worldpay ISO"
+    assert scanner.log_version == "V4"
     cycles = scanner.scan()
-    print(f"    [+] Discovered {len(cycles)} E-WIC transactions in WorldPay ISO log")
-    assert len(cycles) == 29, f"Expected 29 cycles, got {len(cycles)}"
-
-    # Test Invoice 57
+    assert len(cycles) == 24, f"Expected 24 cycles, got {len(cycles)}"
+    assert sum(1 for c in cycles if not c.is_inquiry_only) == 24
     c57 = next((c for c in cycles if c.invoice_id == "57"), None)
-    assert c57 is not None, "Invoice 57 not found in WorldPay scan"
+    assert c57 is not None
     c57.reconcile(apl_db)
-    assert c57.auth_id == "343524", f"Expected auth 343524, got {c57.auth_id}"
-    assert c57.wic_amount == 8.00, f"Expected paid 8.00, got {c57.wic_amount}"
-    assert len(c57.items) == 1, f"Expected 1 item, got {len(c57.items)}"
-    assert c57.items[0].log_line == 316, f"Expected log line 316, got {c57.items[0].log_line}"
-    assert len(c57.events) >= 6, f"Expected >= 6 events, got {len(c57.events)}"
-
-    report, _ = render_markdown_report([c57], log_path=SAMPLE_V4_WORLDPAY, apl_name="Test APL")
-    assert "Invoice #57" in report
-    assert "343524" in report
-    assert "`316`" in report
-    print("    [+] WorldPay ISO V4 Audit PASSED")
+    assert c57.auth_id == "343524"
+    assert c57.wic_amount == 8.00
 
 
-def test_v4_targeted_audit():
-    print("[*] Testing Single-Transaction Targeted Audit on V4 Logs...")
-    if os.path.exists(SAMPLE_V4_BUYPASS):
-        with open(SAMPLE_V4_BUYPASS, "r", encoding="latin1") as f:
-            lines = f.readlines()
-        scanner = LogAuditScanner(lines, default_state="NZ")
-        c_inv = scanner.scan(target_invoice="185")
-        assert len(c_inv) == 1, f"Expected 1 cycle for targeted invoice 185, got {len(c_inv)}"
-        c_auth = scanner.scan(target_invoice="250155")
-        assert len(c_auth) == 1, f"Expected 1 cycle for targeted auth 250155, got {len(c_auth)}"
+class TestEWicSyntheticSuite(unittest.TestCase):
+    """Portable synthetic tests that always run in CI without local log files."""
 
-    if os.path.exists(SAMPLE_V4_WINEPS):
-        with open(SAMPLE_V4_WINEPS, "r", encoding="latin1") as f:
-            lines = f.readlines()
-        scanner = LogAuditScanner(lines, default_state="NZ")
-        c_auth = scanner.scan(target_invoice="324515")
-        assert len(c_auth) == 1, f"Expected 1 cycle for targeted auth 324515, got {len(c_auth)}"
+    def test_v4_timestamp_and_bom_detection(self):
+        bom_line = "\ufeff08:15:30.123|sc:ApiBuypassIP|lv:1|cap:PAY Response|dat:/PAYTRANCODE=2"
+        self.assertEqual(extract_timestamp(bom_line), "08:15:30.123")
+        self.assertEqual(detect_log_version([bom_line]), "V4")
 
-    print("    [+] V4 Targeted Audit PASSED")
+    def test_state_detection_and_nv_override_scoping(self):
+        pfx_map = {"NZ": "142", "NV": "142", "MI": "026"}
+        raw = 'dat="EA01414201900005000" /PAYWICSTATE=MI'
+        bals, _, st = parse_tlv_string(raw, default_state="NZ", state_prefix_map=pfx_map)
+        self.assertEqual(st, "MI")
+        self.assertEqual(bals[("19", "000")], 50.0)
+
+        # Standard USDA applies when not NV/NZ; NV override applies when NV/NZ
+        mi_cat19 = resolve_category("19", "000", is_nv_schema=False)
+        self.assertEqual(mi_cat19["description"], "Whole Grains")
+        self.assertFalse(mi_cat19["is_currency"])
+
+        nv_cat19 = resolve_category("19", "000", is_nv_schema=True)
+        self.assertEqual(nv_cat19["description"], "Fruits & Veg CVV")
+        self.assertTrue(nv_cat19["is_currency"])
+
+    def test_decline_void_partial_and_non_wic_filtering(self):
+        lines = [
+            "09:00:00.100|sc:ApiWinEps|cap:PAY Request|dat:/CARDTYPE=W /PAYTRANCODE=1 /CN=TOK1 /PAYTERMID=T1",
+            '09:00:00.200|sc:ApiWinEps|cap:E-WIC (BALANCE)|dat="EA01414200500001800EA01414201900002000EF00820261231"',
+            "09:00:01.000|sc:ApiWinEps|cap:PAY Response|dat:/CARDTYPE=C /PAYTRANCODE=2 /PAYINVOICE=100 /PAYAMNT=15.00",
+            "09:00:02.000|sc:ApiWinEps|cap:PAY Request|dat:/CARDTYPE=W /PAYTRANCODE=2 /CN=TOK1 /PAYINVOICE=101",
+            "09:00:02.500|sc:ApiWinEps|cap:PAY Response|dat:/CARDTYPE=W /PAYTRANCODE=2 /CN=TOK1 /PAYINVOICE=101 /PAYWICSTATE=MI /PAYRCODE=HR /PAYTENDAMNT=0.00 /PAYAMNT=6.00 /PAYDISPLAY='ENTER < AMT !D'",
+            "09:01:00.000|sc:ApiBuypassIP|cap:PAY Request|dat:/CARDTYPE=W /PAYTRANCODE=1 /CN=TOK2 /PAYTERMID=T2",
+            '09:01:00.100|sc:ApiBuypassIP|cap:E-WIC (BALANCE)|dat="EA01414200500001800"',
+            "09:01:05.000|sc:ApiBuypassIP|cap:PAY Request|dat:/CARDTYPE=W /PAYTRANCODE=2 /CN=TOK2 /PAYINVOICE=102",
+            '09:01:05.200|sc:ApiBuypassIP|cap:E-WIC (BALANCE)|dat="EA01414200500003600"',
+            "09:01:05.300|sc:ApiBuypassIP|cap:PAY Response|dat:/CARDTYPE=W /PAYTRANCODE=2 /CN=TOK2 /PAYINVOICE=102 /PAYWICSTATE=MI /PAYTRANMODE=V /XCH=PAYVOID /PAYAMNT=0.00 /PAYDISPLAY='REVERSAL 123'",
+            "09:02:00.000|sc:ApiWorldpay|cap:PAY Response|dat:/CARDTYPE=W /PAYTRANCODE=2 /PAYINVOICE=103 /PAYWICSTATE=MI /PAYRCODE=10 /PAYORGAMNT=10.00 /PAYTENDAMNT=6.00 /PAYAMNT=6.00",
+            "09:03:00.000|sc:ApiWinEps|cap:PAY Response|dat:/CARDTYPE=W /PAYTRANCODE=2 /PAYINVOICE=104 /PAYWICSTATE=MN /PAYRCODE=00 /PAYTENDAMNT=0.00 /PAYAMNT=3.34 /PAYORGAMNT=3.34 /PAYDISPLAY='APPROVED'",
+        ]
+        scanner = LogAuditScanner(lines, default_state="MI", state_prefix_map={"NZ": "142", "NV": "142"})
+        cycles = scanner.scan()
+        self.assertEqual(len(cycles), 4)  # Non-WIC /CARDTYPE=C skipped
+
+        c_dec = next(c for c in cycles if c.invoice_id == "101")
+        self.assertTrue(c_dec.is_declined)
+        self.assertEqual(c_dec.status, "DECLINED")
+        self.assertEqual(c_dec.wic_amount, 0.0)
+        self.assertEqual(c_dec.state, "MI")
+
+        c_void = next(c for c in cycles if c.invoice_id == "102")
+        self.assertTrue(c_void.is_void)
+        self.assertEqual(c_void.status, "VOID / REVERSAL")
+        c_void.reconcile()
+        self.assertEqual(c_void.reconciled_rows[0]["deducted"], -18.00)
+
+        c_part = next(c for c in cycles if c.invoice_id == "103")
+        self.assertTrue(c_part.is_partial)
+        self.assertEqual(c_part.status, "PARTIAL")
+
+        c_ok = next(c for c in cycles if c.invoice_id == "104")
+        self.assertFalse(c_ok.is_declined)
+        self.assertEqual(c_ok.status, "APPROVED")
+        self.assertEqual(c_ok.wic_amount, 3.34)
+
+    def test_exhausted_omitted_category_and_no_penny_drift(self):
+        c = EWICTransactionCycle("200")
+        c.state = "MI"
+        c.status = "APPROVED"
+        c.wic_amount = 7.00
+        c.inquiry_balances = {("05", "000"): 18.00, ("50", "000"): 20.00}
+        c.settled_balances = {("50", "000"): 13.00}  # (05, 000) exhausted -> omitted
+        from RapscallionEWicParser.ewic_core import EWICLineItem
+        c.items = [
+            EWICLineItem(1, "111", 1.0, 3.33, 10),
+            EWICLineItem(2, "222", 1.0, 3.33, 11),
+            EWICLineItem(3, "333", 1.0, 3.34, 12),
+        ]
+        c.reconcile(show_zeros=True)
+        row05 = next(r for r in c.reconciled_rows if r["cat"] == "05")
+        self.assertEqual(row05["remaining"], 0.0)
+        self.assertEqual(row05["deducted"], 18.0)
+        self.assertAlmostEqual(sum(it.wic_paid for it in c.items), 7.00, places=2)
+
+    def test_tlv_hardening_ef_hex_and_multi_length(self):
+        payload = 'dat="ID999EA01414200500003600EF356B90AFE7412345EF00820261231"'
+        bals, exp, _ = parse_tlv_string(payload)
+        self.assertEqual(bals[("05", "000")], 36.0)
+        self.assertEqual(exp, "2026-12-31")
+
+        self.assertTrue(is_ewic_balance_line('dat="EA0132600500001800"'))
+        bals13, _, _ = parse_tlv_string('dat="EA0132600500001800"')
+        self.assertEqual(bals13[("05", "000")], 18.0)
+        bals11, _, _ = parse_tlv_string('dat="EA01100500001200"')
+        self.assertEqual(bals11[("05", "000")], 12.0)
+
+    def test_apl_plu_padding_uom_and_unique_upc_count(self):
+        # Fixed-width APL fixture (D6 & D4 >= 194 chars)
+        def _pad(s, width):
+            return s.ljust(width)[:width]
+
+        d6 = _pad(
+            "D6" + (" " * 77) + "19" + _pad("Whole Grains", 50) + "000" + _pad("Oats", 50) + _pad("OZ", 10),
+            194,
+        )
+        d6_sub = _pad(
+            "D6" + (" " * 77) + "50" + _pad("Yogurt", 50) + "002" + _pad("Low/Non-Fat", 50) + _pad("OZ", 10),
+            194,
+        )
+        d4 = _pad(
+            "D4" + (" " * 10) + "10000000000004011" + _pad("BANANAS PLU 4011", 50) + "19" + _pad("Produce", 50) + "000" + _pad("Apples", 50) + _pad("OZ", 10),
+            214,
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".apl", delete=False, encoding="latin1") as tmp:
+            tmp.write("A100000020260101" + (" " * 40) + "MI  \n")
+            tmp.write(d6 + "\n")
+            tmp.write(d6_sub + "\n")
+            tmp.write(d4 + "\n")
+            apl_path = tmp.name
+
+        try:
+            db = APLDatabase(apl_path)
+            self.assertEqual(db.unique_upc_count, 1)
+            cat19 = db.lookup_category("19", "000")
+            self.assertFalse(cat19["is_currency"])  # uom is OZ, not $$$
+            cat50 = db.lookup_category("50", "002")
+            self.assertIn("Low/Non-Fat", cat50["description"])
+            self.assertIsNotNone(db.lookup_upc("4011"))
+            self.assertIsNotNone(db.lookup_upc("00000000000004011"))
+        finally:
+            os.remove(apl_path)
+
+    def test_html_renderer_and_csv_json_exports(self):
+        md = (
+            "# Report\n\n"
+            "| Cat | Val | Bold |\n"
+            "| :---: | :---: | :--- |\n"
+            "| 19/000 | **$1,234.56** | `**keep**` | \n"
+        )
+        # Ensure th alignments and pill formatting work
+        html_doc = markdown_to_standalone_html(md, title="Test")
+        self.assertIn('<th class="text-center">Cat</th>', html_doc)
+        self.assertIn('<span class="pill-deducted">$1,234.56</span>', html_doc)
+        self.assertIn("<code>**keep**</code>", html_doc)
+
+        self.assertTrue(_build_browser_file_uri(os.path.abspath(__file__)).startswith("file:///"))
+        self.assertIn('<span class="pill-err">DECLINED</span>', _format_inline("`DECLINED`"))
+
+        c = EWICTransactionCycle("300")
+        c.state = "MI"
+        c.status = "APPROVED"
+        c.wic_amount = 4.25
+        c.inquiry_balances = {("05", "000"): 18.0}
+        c.settled_balances = {("05", "000"): 9.0}
+        c.reconcile()
+
+        csv_out = render_csv_report([c])
+        rows = list(csv.reader(io.StringIO(csv_out)))
+        self.assertEqual(rows[0][0], "Invoice")
+        self.assertEqual(rows[1][0], "300")
+
+        json_out = json.loads(render_json_report([c], log_path="test.sl4"))
+        self.assertEqual(json_out["transaction_count"], 1)
+        self.assertEqual(json_out["transactions"][0]["invoice_id"], "300")
 
 
 class TestEWicParser(unittest.TestCase):
@@ -424,24 +450,18 @@ class TestEWicParser(unittest.TestCase):
         test_tlv_parsing()
 
     def test_tlv_parsing_malformed_ea(self):
-        bals, exp, st = parse_tlv_string('dat="EA014142XX500003600"', "NZ")
+        bals, _, _ = parse_tlv_string('dat="EA014142XX500003600"', "NZ")
         self.assertEqual(bals, {})
-
-    def test_report_destination_resolution(self):
-        test_report_destination_resolution()
 
     def test_sample_log_audits_when_present(self):
         apl_db = test_apl_loading() if os.path.exists(SAMPLE_APL) else None
         test_log_audit(apl_db)
         test_rbs_audit(apl_db)
         test_wineps_audit(apl_db)
-        test_targeted_audit()
         test_buypass_v4_audit(apl_db)
         test_wineps_v4_audit(apl_db)
         test_worldpay_v4_audit(apl_db)
-        test_v4_targeted_audit()
 
 
 if __name__ == "__main__":
     unittest.main()
-

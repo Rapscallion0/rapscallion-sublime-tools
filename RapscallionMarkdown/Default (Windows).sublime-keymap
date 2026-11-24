@@ -3,21 +3,63 @@
     // Rapscallion Markdown: Key Chords (Prefix: Ctrl+Alt+M)
     // =========================================================================
 
-    // Toggle Side Panel Preview (HtmlSheet): Ctrl+Alt+M, P
     {
         "keys": ["ctrl+alt+m", "p"],
         "command": "rapscallion_markdown_toggle_preview"
     },
-
-    // Open Live Browser Preview (Localhost SSE): Ctrl+Alt+M, B
     {
         "keys": ["ctrl+alt+m", "b"],
         "command": "rapscallion_markdown_browser_preview"
     },
-
-    // Stop Live Browser Server: Ctrl+Alt+M, X
     {
         "keys": ["ctrl+alt+m", "x"],
         "command": "rapscallion_markdown_stop_browser_server"
+    },
+    {
+        "keys": ["ctrl+alt+m", "h"],
+        "command": "rapscallion_markdown_jump_heading"
+    },
+    {
+        "keys": ["ctrl+alt+m", "e"],
+        "command": "rapscallion_markdown_export_html"
+    },
+    {
+        "keys": ["ctrl+alt+m", "t"],
+        "command": "rapscallion_markdown_toggle_task",
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["ctrl+alt+m", "1"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "bold" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["ctrl+alt+m", "2"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "italic" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["ctrl+alt+m", "3"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "code" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
+    },
+    {
+        "keys": ["ctrl+alt+m", "4"],
+        "command": "rapscallion_markdown_format_inline",
+        "args": { "style": "strike" },
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "text.html.markdown" }
+        ]
     }
 ]

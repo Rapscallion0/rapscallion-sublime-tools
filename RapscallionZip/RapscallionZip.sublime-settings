@@ -1,5 +1,20 @@
 {
     // =========================================================================
+    // Archive Interception & Supported Formats
+    // =========================================================================
+    "auto_intercept_archives": true,
+    "archive_extensions": [
+        ".zip",
+        ".jar",
+        ".war",
+        ".nupkg",
+        ".whl",
+        ".epub",
+        ".apk",
+        ".sublime-package"
+    ],
+
+    // =========================================================================
     // Archive Filtering & Extraction Limits
     // =========================================================================
     "archive_ignored_patterns": [
@@ -7,5 +22,6 @@
         "*.DS_Store",
         "Thumbs.db"
     ],
-    "max_extract_size_mb": 100
+    "max_extract_size_mb": 100,
+    "max_total_extract_size_mb": 500
 }

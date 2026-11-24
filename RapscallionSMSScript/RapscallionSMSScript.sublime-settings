@@ -1,0 +1,34 @@
+{
+    // Enable or disable SMS Script IntelliSense globally
+    "enabled": true,
+
+    // Enable hover documentation popups on @macros
+    "hover_enabled": true,
+
+    // Enable autocomplete suggestions when typing @macros
+    "completions_enabled": true,
+
+    // Enable background static linting for unbalanced parens, undefined wizard vars, and malformed @D tokens
+    "lint_enabled": true,
+
+    // Suppress Sublime's default word completions inside @macro(...) calls
+    "inhibit_word_completions_in_macro": false,
+
+    // File extensions where SMS Script IntelliSense activates automatically
+    "file_extensions": [
+        "html",
+        "htm",
+        "sqi",
+        "sql",
+        "sqr",
+        "rpt",
+        "sqm",
+        "ini",
+        "xsl",
+        "sms"
+    ],
+
+    // Optional path (relative to project root or absolute) for generated Markdown docs
+    "docs_output_path": "docs/sms-script-reference.md",
+    "wiki_output_path": "docs/wiki/SMS-Script-Reference.md"
+}

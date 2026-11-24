@@ -1,86 +1,39 @@
-# Rapscallion Tools - Core Suite
+# RapscallionTools
 
-Essential editor utilities, session management, media preview routing, navigation helpers, and hex decoding for Sublime Text 4.
+Core environment utilities for Sublime Text 4: single-pass hex character decoding (plus standalone CLI), cached asynchronous status bar telemetry, external media routing, cached folder session management, reverse multi-cursor timestamps, XML matching-tag jumping, and non-destructive jump-to-first-match.
 
----
+## Key Features
 
-## Features
+- **Single-Pass Hex Character Decoder**: Decodes `{HH}`, `%HH`, `\xHH`, or all formats simultaneously in a single alternation pass (preventing double-decoding like `"{25}20"` → `"%20"`) with byte-by-byte UTF-8 and Latin-1 fallback (`"{FF}{C3}{A9}"` → `"ÿé"`).
+- **Standalone CLI ([`tools/decode_hex.py`](../tools/decode_hex.py))**: Streams stdin or files, supports `--encoding` and atomic `--in-place` with optional `--backup`, handles UTF-8 clipboards across PowerShell/macOS/Wayland/X11, and returns explicit non-zero exit codes on errors.
+- **Status Bar Info (`sb_info`)**: Cached asynchronous `os.stat` telemetry displaying `[RO]`, encoding, `CRLF`/`LF`/`CR` line endings, `B`/`KB`/`MB`/`GB` file size, permissions, modified time, git branch, total lines, and an interactive `minihtml` Details popup.
+- **External Media Routing**: Intercepts binary media opens off the UI thread (`ignore_transient_media_previews`, `external_app_overrides`, `relaunch_if_already_open`) and replaces the tab with a detached scratch preview card.
+- **Folder Session Manager**: Saves open files, group layouts, and active tab/group focus in Sublime's cache directory by default (`"folder_session_storage": "cache"`, using atomic writes), with opt-in `"project"` storage (`.sublime/folder-session.json`).
+- **Editing & Navigation Utilities**: Reverse multi-cursor UTC (`%Z`) / local timestamps, multi-cursor attribute-safe XML matching tag jump (`<!--...-->` and `<![CDATA[...]]>` aware), and non-destructive Jump to First Match.
 
-### Hex Character Decoder (`decode_hex.py` & `tools/decode_hex.py`)
-- **Smart Byte Decoding:** Automatically restores hex-escaped characters (such as `{3A}` $\to$ `:`, `{7C}` $\to$ `|`, `{22}` $\to$ `"`, `{2E}` $\to$ `.`) common in POS systems, debug dumps, and telemetry logs.
-- **Multi-Byte UTF-8 Support:** Groups consecutive byte sequences (e.g. `{C3}{A9}` $\to$ `é`) to decode valid multi-byte unicode characters without truncation.
-- **Selection or Buffer Scope:**
-  - When text is selected, decodes only highlighted region(s).
-  - When no text is selected, decodes the entire buffer.
-- **In-Place or Scratch Tab:**
-  - **In-Place (`Alt+H`):** Replaces encoded characters in the current buffer with a single undo step (`Ctrl+Z`).
-  - **To New Tab (`Alt+Shift+H`):** Duplicates the decoded content into a new unsaved scratch tab (`[Decoded - ...]`) to leave the original raw log intact.
-- **Context & Command Palette Integration:** Accessible via right-click editor context menu and the Command Palette (`Rapscallion Tools: Decode Hex Characters...`).
-- **Standalone CLI Tool (`tools/decode_hex.py`):** Can be used directly from PowerShell/Terminal, via standard input stream piping, file paths, or Windows clipboard (`--clipboard`, `--clipboard-out`).
+## Commands & Shortcuts
 
-### Dynamic Status Bar (`status_bar_info.py`)
-- Real-time buffer and filesystem telemetry: Read-only status (`[RO]`), character encoding, line endings (CRLF/LF), file size on disk, permissions, modification timestamp, and total line counts.
-- **Detailed Metrics Popup:** Interactive pop-up dialog (`rapscallion_show_status_details`) displaying expanded file attributes with theme-aware styling.
-- **Toggle Control:** Quickly toggle status bar reporting via the Command Palette or application menu.
+*(On macOS, `Ctrl+Alt+U` becomes `Super+Alt+U`, while `Ctrl+Alt+H` keeps `Ctrl+Alt+H` to avoid the system Hide Others shortcut. Legacy `Ctrl+F3` / `Super+F3` / `Alt+H` bindings are left commented out as optional templates so default chords stay conflict-free.)*
 
-### External Media Routing (`open_external_media.py`)
-- Automatically intercepts binary media documents (`.pdf`, `.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`, etc.) opened in Sublime Text.
-- Generates a styled, interactive HTML phantom preview card inside Sublime with file metadata and one-click actions:
-  - *Re-open in External App*
-  - *Open Folder / Reveal in Explorer*
-  - *Copy File Path*
-- Spawns the default OS system application in a detached background process.
-
-### Project Folder Sessions (`folder_session_manager.py`)
-- Automatically preserves open tabs, cursor selection regions, and viewport scroll positions per project folder under `.sublime/folder-session.json`.
-- Restores project window state on workspace launch without corrupting temporary buffers.
-
-### Micro Navigation & Key Chords
-
-All utilities feature organized key chords alongside direct shortcuts:
-
-#### General Utilities (`Ctrl+Alt+U` / macOS `Super+Alt+U`)
-| Key Chord | Direct Shortcut | Action |
+| Action | Command Palette (`Ctrl+Shift+P`) | Chord / Shortcut |
 | :--- | :--- | :--- |
-| `Ctrl+Alt+U, T` | `Shift+F5` | Insert full timestamp `[YYYY-MM-DD HH:MM:SS]` |
-| `Ctrl+Alt+U, D` | `Ctrl+Shift+F5` | Insert date only `[YYYY-MM-DD]` |
-| `Ctrl+Alt+U, H` | — | Insert time only `[HH:MM:SS]` |
-| `Ctrl+Alt+U, I` | — | Insert ISO 8601 UTC timestamp `YYYY-MM-DDTHH:MM:SSZ` |
-| `Ctrl+Alt+U, X` | `Alt+M` (in XML) | Jump between opening and closing XML tags |
-| `Ctrl+Alt+U, M` | `Ctrl+F3` | Jump to first search match position |
-| `Ctrl+Alt+U, S` | — | Toggle real-time status bar telemetry on/off |
-| `Ctrl+Alt+U, P` | — | Show detailed status attributes quick panel |
+| Decode Hex (`{0x..}`) In Place | `Raps: Tools - Decode Hex Characters (In Place)` | `Ctrl+Alt+H, B` |
+| Decode Hex (`{0x..}`) To New Tab | `Raps: Tools - Decode Hex Characters (To New Tab)` | `Ctrl+Alt+H, T` |
+| Decode All Hex Formats In Place | `Raps: Tools - Decode Hex Characters (All Formats - In Place)` | `Ctrl+Alt+H, A` |
+| Decode All Hex Formats To New Tab | `Raps: Tools - Decode Hex Characters (All Formats - To New Tab)` | `Ctrl+Alt+H, N` |
+| Insert Full Timestamp | `Raps: Tools - Insert Timestamp` | `Ctrl+Alt+U, T` / `Shift+F5` |
+| Insert Date / Time / ISO UTC | — | `Ctrl+Alt+U, D` / `H` / `I` |
+| Jump to Matching XML Tag | `Raps: Tools - Jump to Matching XML Tag` | `Ctrl+Alt+U, X` / `Alt+M` *(XML)* |
+| Jump to First Match | `Raps: Tools - Jump to First Match` | `Ctrl+Alt+U, M` |
+| Toggle Status Bar Info | `Raps: Tools - Toggle Status Bar Info` | `Ctrl+Alt+U, S` |
+| Show Status Bar Details | `Raps: Tools - Show Status Bar Info Details` | `Ctrl+Alt+U, P` |
+| Save / Restore Folder Session | `Raps: Tools - Save / Restore Folder Session` | `Ctrl+Alt+U, W` |
 
-#### Hex Decoder (`Ctrl+Alt+H` / macOS `Super+Alt+H`)
-| Key Chord | Direct Shortcut | Action |
-| :--- | :--- | :--- |
-| `Ctrl+Alt+H, B` | `Alt+H` | Decode `{HH}` tokens in place |
-| `Ctrl+Alt+H, T` | `Alt+Shift+H` | Decode `{HH}` tokens to new scratch tab |
-| `Ctrl+Alt+H, A` | — | Decode all hex formats (`{HH}`, `%HH`, `\xHH`) in place |
-| `Ctrl+Alt+H, N` | — | Decode all hex formats to new scratch tab |
+## Settings (`RapscallionTools.sublime-settings`)
 
----
+Configure via **Preferences > Package Settings > Rapscallion Tools > Core Tools**:
 
-## Configuration
-
-Settings can be customized via **Preferences > Package Settings > Rapscallion Tools > Core Settings** or by editing:
-`Packages/User/RapscallionTools.sublime-settings`
-
-Key options for hex decoding:
-```json
-// Default pattern mode: "brace" ({HH}), "percent" (%HH), "escaped" (\xHH), or "all"
-"hex_decode_default_pattern": "brace"
-```
-
----
-
-## Installation
-
-### Automated (PowerShell)
-From the repository root, run:
-```powershell
-.\install.ps1 -Packages RapscallionTools
-```
-
-### Manual
-Copy this `RapscallionTools` folder into your Sublime Text Packages directory (accessible via **Preferences > Browse Packages...**).
+- **Media Routing**: `open_external_media_enabled`, `ignore_transient_media_previews`, `external_media_extensions`, `external_app_overrides`, `relaunch_if_already_open`
+- **Hex Decoder**: `hex_decode_default_pattern` (`"brace"`, `"percent"`, `"escaped"`, `"all"`)
+- **Folder Sessions**: `folder_session_enabled`, `folder_session_storage` (`"cache"` default or `"project"`)
+- **Status Bar Info**: `show_status_bar_info` plus toggles for `size`, `permissions`, `modified`, and `total_lines`

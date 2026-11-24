@@ -47,7 +47,13 @@
     // Master switch for intercepting media files and routing them to external viewers.
     "open_external_media_enabled": true,
 
-    // List of file extensions intercepted when selected in the sidebar or project tree.
+    // Skip single-click sidebar transient preview tabs so only opened tabs trigger launch.
+    "ignore_transient_media_previews": true,
+
+    // Optional map of extension -> executable path or argv list overrides (e.g. {".pdf": "SumatraPDF.exe"}).
+    "external_app_overrides": {},
+
+    // List of file extensions intercepted when opened in the editor.
     // Instead of streaming raw binary data into editor buffers, Sublime generates
     // an interactive preview card and launches the default OS application.
     "external_media_extensions": [
@@ -70,6 +76,22 @@
     "relaunch_if_already_open": false,
 
     // =========================================================================
+    // Folder Session Manager
+    // =========================================================================
+
+    // Save and restore open files, selections, and scroll positions per workspace folder.
+    "folder_session_enabled": true,
+
+    // Where to store folder session state:
+    //   "cache"   = Sublime Text cache directory (keeps Git repositories clean, Default)
+    //   "project" = <workspace_root>/.sublime/folder-session.json
+    "folder_session_storage": "cache",
+
+    // Skip folder session restore/save when a .sublime-project is active in the window
+    // (Sublime Text's native .sublime-workspace manages open files for project windows).
+    "folder_session_skip_when_project_active": true,
+
+    // =========================================================================
     // Hex Decoder Configuration
     // =========================================================================
 
@@ -77,6 +99,6 @@
     //   "brace"   = Matches {HH} (e.g., {3A} -> :)
     //   "percent" = Matches %HH (e.g., %20 -> space)
     //   "escaped" = Matches \xHH (e.g., \x2E -> .)
-    //   "all"     = Matches all supported formats in sequence
+    //   "all"     = Matches all supported formats in a single pass
     "hex_decode_default_pattern": "brace"
 }

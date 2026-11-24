@@ -1,10 +1,4 @@
 [
-    // Direct shortcut (legacy compatibility)
-    {
-        "keys": ["super+alt+w"],
-        "command": "ewic_parse_selection"
-    },
-
     // =========================================================================
     // Rapscallion E-WIC Parser: Key Chords (Prefix: Super+Alt+W)
     // =========================================================================
@@ -27,10 +21,22 @@
         "command": "ewic_audit_log"
     },
 
+    // Jump to Transaction Quick Panel: Super+Alt+W, J
+    {
+        "keys": ["super+alt+w", "j"],
+        "command": "ewic_jump_to_transaction"
+    },
+
     // View Report in Default Browser: Super+Alt+W, B
     {
         "keys": ["super+alt+w", "b"],
         "command": "ewic_view_report_in_browser"
+    },
+
+    // Export Audit (CSV / JSON): Super+Alt+W, E
+    {
+        "keys": ["super+alt+w", "e"],
+        "command": "ewic_export_report"
     },
 
     // Set Report Output Destination (Markdown / Browser / Both): Super+Alt+W, D
@@ -49,5 +55,14 @@
     {
         "keys": ["super+alt+w", "c"],
         "command": "ewic_clear_apl_cache"
+    },
+
+    // Jump to Log Line from WIC Audit Report row: Enter
+    {
+        "keys": ["enter"],
+        "command": "ewic_jump_to_report_line",
+        "context": [
+            { "key": "setting.is_ewic_report_view", "operator": "equal", "operand": true }
+        ]
     }
 ]

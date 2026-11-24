@@ -4,6 +4,7 @@ This document defines the strict development standards, architectural patterns, 
 - **`RapscallionTools`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionTools`) — Core utilities, status bar, media preview, sessions, navigation.
 - **`RapscallionBookmarks`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionBookmarks`) — Visual HTML side-panel bookmark manager.
 - **`RapscallionNotes`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionNotes`) — Automated ticket notes & template editor.
+- **`RapscallionProjects`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionProjects`) — Automated Local & Global project lifecycle manager.
 - **`RapscallionZip`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionZip`) — Interactive archive tree explorer and extractor.
 - **`RapscallionSILTools`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionSILTools`) — SIL data dump parser, field hover, and SQLite query engine.
 - **`RapscallionEWicParser`** (`c:/Users/KevinSommers/AppData/Roaming/Sublime Text/Packages/RapscallionEWicParser`) — E-WIC POS log decoder, TLV unpacker, APL cross-referencing, and reconciliation engine.
@@ -280,7 +281,7 @@ Always scope key bindings to prevent collision with core Sublime keys or other p
 
 ### 6.3 Package Isolation & Agent Boundaries
 - **Strict Package Independence**:
-  - `RapscallionTools`, `RapscallionBookmarks`, `RapscallionNotes`, `RapscallionZip`, `RapscallionSILTools`, and `RapscallionSyntax` are independent packages.
+  - `RapscallionTools`, `RapscallionBookmarks`, `RapscallionNotes`, `RapscallionProjects`, `RapscallionZip`, `RapscallionSILTools`, and `RapscallionSyntax` are independent packages.
   - Do NOT create direct cross-package Python imports.
   - Inter-package coordination must occur via:
     - View settings (`view.settings().get("is_rapscallion_zip_view")`)
