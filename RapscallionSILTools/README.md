@@ -6,11 +6,12 @@
 
 ## Features
 
-* **Synchronized 10-Color Rainbow Highlighting:** Maps SQL header views (`CREATE VIEW ... AS SELECT ... FROM`) and data rows (`('val1', 'val2', ...)`) to an identical 10-color cycle. Headers and corresponding columns always share matching colors.
+* **Synchronized 10-Color Rainbow Highlighting (SIL, CSV & TSV):** Bundles `SIL (Rainbow)`, `CSV (Rainbow)`, and `TSV (Rainbow)` syntaxes sharing an identical 10-color cycle (matching headers and data rows across `.sil`, `.csv`, `.tsv`, and exported Results tabs).
 * **Lexer-Accurate Parsing & Dynamic Type Inference:** Stateful tuple lexer safely handles consecutive commas inside quotes, standard SQL escaped quotes (`''`), and empty fields without regex corruption, automatically inferring `INTEGER`, `REAL`, or `TEXT` SQLite affinities from sample rows.
-* **Cached Non-Blocking In-Memory SQLite Engine (`Alt + Q`):** Streams large SIL/CSV/TSV buffers on a background worker thread with a styled bottom progress panel (live row count, table name, CSS percentage bar, elapsed time, `[Cancel]` abort, `200ms` flicker guard, and green `SIL Ready` completion flash; configurable as `"panel"`, `"banner"`, `"popup"`, or `"status_bar"`) plus a persistent `SIL Ready` status bar cache badge (`sil_cache_status`), LRU-managed in `SIL_DB_CACHE` (`cache_max_views`).
-* **Persistent SQL Query Bar & `SIL SQL` Syntax:** Features a pinned Line-0 HTML toolbar (`▶ Run`, `⏹ Cancel`, `⊞ Cols`, `★ Save`, `Fmt:`, `Max:`, `↺ Reuse`, `✕ Esc`), `SIL SQL` syntax highlighting with green (`#6A9955`) single-line (`-- ...`) and block (`/* ... */`) comments, multi-line editing (`Ctrl+Enter` / `Shift+Enter`, `Super+Enter` on macOS), `Enter` to run, `Up`/`Down` history navigation, `Alt+G` column picking, `Esc` to close, and contextual `[Fetch All]` / `[Change Max…]` links whenever results are truncated.
-* **Interactive Field Hover & Action Links:** Hover over any value in SIL, CSV, or TSV views to see its 1-based column index, field name, value, and clickable **Filter `=`**, **Filter `!=`**, **Freq**, and **Copy** links.
+* **Cached Non-Blocking In-Memory SQLite Engine (`Alt + Q`):** Streams large SIL/CSV/TSV buffers (preserving leading zeros such as `'00123'` safely as `TEXT`) on a background worker thread with a styled bottom progress panel (live row count, table name, CSS percentage bar, elapsed time, `[Cancel]` abort, `200ms` flicker guard, and green `SIL Ready` completion flash; configurable as `"panel"`, `"banner"`, `"popup"`, or `"status_bar"`) plus a persistent `SIL Ready` / `SIL Updated` status bar cache badge (`sil_cache_status`), LRU-managed in `SIL_DB_CACHE` (`cache_max_views`).
+* **Full SQL Updates (`UPDATE` / `DELETE` / `INSERT`) & Surgical Write-Back:** Run `UPDATE`, `DELETE`, and `INSERT` statements (including CTE `WITH ... UPDATE` and multi-statement Scratchpad scripts) against the in-memory SQLite cache with unfiltered `WHERE` confirmation (`confirm_unfiltered_updates`), before/after diff preview (`Ctrl+Alt+I, V`), in-cache Undo (`Ctrl+Alt+I, U`), Discard, Export Updated Copy, and surgical write-back to the source buffer (`Ctrl+Alt+I, W`, 1-step `Ctrl+Z` undoable) that preserves untouched rows, comments, directives, multi-table sections, and column formatting verbatim.
+* **Persistent SQL Query Bar & `SIL SQL` Syntax:** Features a pinned Line-0 HTML toolbar (`▶ Run`, `⏹ Cancel`, `⊞ Cols`, `★ Save`, `Fmt:`, `Max:`, `↺ Reuse`, `✕ Esc`, plus contextual `[Diff]`, `[Apply]`, `[Export Copy]`, `[Undo]` buttons when updates are pending), `SIL SQL` syntax highlighting with green (`#6A9955`) single-line (`-- ...`) and block (`/* ... */`) comments, multi-line editing (`Ctrl+Enter` / `Shift+Enter`, `Super+Enter` on macOS), `Enter` to run, `Up`/`Down` history navigation, `Alt+G` column picking, `Esc` to close, and contextual `[Fetch All]` / `[Change Max…]` links whenever results are truncated.
+* **Interactive Field Hover & Action Links (SIL, CSV & TSV):** Hover over any data cell or CSV/TSV header row across comma, tab, semicolon, or pipe-delimited files to see its 1-based column index, field name, colored value, and clickable **Filter `=`**, **Filter `!=`**, **Freq**, and **Copy** links (automatically normalized to SQLite column identifiers).
 * **Status Bar Column Tracking:** Displays live column indices and header names directly in Sublime Text's status bar as you navigate rows.
 * **Persistent Query History & Starred Named Queries:** Automatically retains history and saved/starred queries across restarts in `Packages/User/RapscallionSILTools_queries.json`, accessible alongside analytical templates inside **Query Presets & History** (`Ctrl+Alt+I, P`).
 * **5 Export Formats (`CSV`, `Markdown`, `TSV`, `JSON`, `SIL`):** Export query results as `CSV`, aligned GitHub-Flavored `Markdown`, `TSV`, structured `JSON`, or re-ingestible rainbow-highlighted **`SIL` (`@CREATE(...)`)** subset dumps. Configure header/footer query metadata placement (`query_output_placement`, `query_output_include_metadata`) and results tab reuse (`reuse_results_tab`).
@@ -34,6 +35,9 @@ All SIL tools feature unified key chords with prefix **`Ctrl+Alt+I`** (macOS: **
 | `Ctrl+Alt+I, A` / `Super+Alt+I, A` | `Alt + A` | SIL / CSV / TSV | `sil_align_columns` | Vertically aligns table columns (comment-safe) |
 | `Ctrl+Alt+I, S` / `Super+Alt+I, S` | `Ctrl+Alt+Q` (`Super+Alt+Q`) | SIL / CSV / TSV | `sil_open_scratchpad` | Opens multi-line SQL Query Scratchpad |
 | `Ctrl+Alt+I, P` / `Super+Alt+I, P` | — | SIL / CSV / TSV | `sil_query_presets` | Opens Saved Queries, Presets & History panel |
+| `Ctrl+Alt+I, W` / `Super+Alt+I, W` | — | SIL / CSV / Query Bar | `sil_apply_updates` | Applies pending SQL updates to source buffer |
+| `Ctrl+Alt+I, V` / `Super+Alt+I, V` | — | SIL / CSV / Query Bar | `sil_preview_updates` | Opens unified diff preview of pending SQL updates |
+| `Ctrl+Alt+I, U` / `Super+Alt+I, U` | — | SIL / CSV / Query Bar | `sil_undo_last_update` | Undoes the last SQL update in SQLite cache |
 | `Ctrl+Alt+I, T` / `Super+Alt+I, T` | — | SIL / CSV / TSV | `sil_table_profile` | Generates 1-click Table Profile / Schema Summary |
 | `Ctrl+Alt+I, R` / `Super+Alt+I, R` | — | Anywhere | `sil_toggle_result_format` | Toggles query result format |
 | `Ctrl+Alt+I, H` / `Super+Alt+I, H` | — | Anywhere | `sil_toggle_hover` | Toggles field hover inspection tooltips |
@@ -51,6 +55,11 @@ Press `Ctrl + Shift + P` and type **`Raps: SIL -`**:
 * `Raps: SIL - Settings`
 * `Raps: SIL - Key Bindings`
 * `Raps: SIL - Query with SQLite`
+* `Raps: SIL - Preview Pending SQL Updates (Diff)`
+* `Raps: SIL - Apply Pending SQL Updates to Source`
+* `Raps: SIL - Undo Last SQL Update`
+* `Raps: SIL - Discard Pending SQL Updates`
+* `Raps: SIL - Export Updated File to New Tab`
 * `Raps: SIL - Frequency Analysis on Column`
 * `Raps: SIL - Go to Column / Schema Inspector`
 * `Raps: SIL - Align Table Columns`
@@ -111,10 +120,13 @@ Settings can be customized via **Preferences > Package Settings > Rapscallion To
     "default_query_template": "SELECT * FROM {table}",
     "scratchpad_default_query_template": "SELECT *\nFROM {table}\nLIMIT 100;",
     "export_delimiter": ",",
+    "auto_assign_csv_rainbow_syntax": true,
     "preferred_csv_syntax": "",
     "align_max_col_width": 120,
     "scratchpad_mode": "panel",
-    "scratchpad_split_ratio": 0.35
+    "scratchpad_split_ratio": 0.35,
+    "update_apply_mode": "staged",
+    "confirm_unfiltered_updates": true
 }
 ```
 

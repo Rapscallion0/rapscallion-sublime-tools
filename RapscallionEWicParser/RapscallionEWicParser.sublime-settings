@@ -17,10 +17,10 @@
     // Default fallback state code when none can be inferred from log tokens
     "default_state": "NZ",
 
-    // Mapping of State Codes / Abbreviations to their 3-digit ANSI/FIPS or Buypass state prefixes
+    // Mapping of State Codes / Abbreviations to their 3-digit ANSI/FIPS state prefixes.
+    // Note: "142" in EA014142... is a cross-state ANSI/FNS sub-header (used in MI, MN, MA, NV, etc.)
+    // and is intentionally excluded from prefix-based state inference.
     "state_prefix_map": {
-        "NZ": "142",
-        "NV": "142",
         "AL": "001",
         "AK": "002",
         "AZ": "004",
@@ -83,5 +83,25 @@
     "show_zero_balance_items": true,
 
     // Maximum number of lines to search backward when correlating transaction inquiry cycles
-    "correlation_lookback_lines": 1500
+    "correlation_lookback_lines": 1500,
+
+    // Automatically reuse the active window's cached APL catalog on repeat audits/exports
+    // (Switch catalogs anytime via Ctrl+Alt+W, L or clear via Ctrl+Alt+W, C)
+    "auto_use_cached_apl": true,
+
+    // Show the active cached APL catalog indicator in the status bar on POS log / report views
+    "show_apl_status_bar": true,
+
+    // Optional state-scoped or flat category fallback overrides, e.g.:
+    // { "TX": { "19/000": ["Fruits & Veg CVB", "$$$", true] } }
+    "custom_category_overrides": {},
+
+    // Render clickable inline Phantom action pills ([Open in Log], [Copy Table], [Export JSON], [Pin Diff A])
+    // below each transaction heading in Markdown audit report views
+    "enable_report_phantoms": true,
+
+    // Per-transaction basket-to-paid Reconciliation Sanity Check display mode:
+    //  - "variance_only" : Display only when |variance| > $0.01 (Default)
+    //  - "always"        : Display summary check on every settled transaction
+    "report_sanity_check_mode": "variance_only"
 }

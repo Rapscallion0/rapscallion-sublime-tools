@@ -13,8 +13,28 @@
                         "command": "ewic_analyze_transaction_by_id"
                     },
                     {
+                        "caption": "Audit Transaction at Cursor",
+                        "command": "ewic_audit_transaction_at_cursor"
+                    },
+                    {
                         "caption": "Audit All Transactions in Log",
                         "command": "ewic_audit_log"
+                    },
+                    {
+                        "caption": "Audit Transaction Order (Log Trace)",
+                        "command": "ewic_audit_transaction_order"
+                    },
+                    {
+                        "caption": "Batch Audit Log Folder…",
+                        "command": "ewic_batch_folder_audit"
+                    },
+                    {
+                        "caption": "Diff Two TLV Snapshots",
+                        "command": "ewic_diff_tlv_balances"
+                    },
+                    {
+                        "caption": "Toggle Log Gutter Highlights",
+                        "command": "ewic_toggle_log_highlights"
                     },
                     {
                         "caption": "Jump to Transaction…",
@@ -28,13 +48,29 @@
                         "caption": "Load APL Catalog File…",
                         "command": "ewic_load_apl_file"
                     },
+                    {
+                        "caption": "Search Loaded APL Catalog…",
+                        "command": "ewic_search_apl"
+                    },
                     { "caption": "-" },
                     {
                         "caption": "View in Web Browser",
                         "command": "ewic_view_report_in_browser"
                     },
                     {
-                        "caption": "Export Audit (CSV / JSON)…",
+                        "caption": "Filter Current Audit Report…",
+                        "command": "ewic_filter_report"
+                    },
+                    {
+                        "caption": "Toggle Report Split-Pane Sync",
+                        "command": "ewic_toggle_report_sync"
+                    },
+                    {
+                        "caption": "Toggle Report Action Lenses",
+                        "command": "ewic_toggle_report_phantoms"
+                    },
+                    {
+                        "caption": "Export Report (CSV / JSON / HTML / MD)…",
                         "command": "ewic_export_report"
                     },
                     {

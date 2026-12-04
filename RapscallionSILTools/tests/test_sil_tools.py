@@ -1,5 +1,6 @@
 """Unit tests for RapscallionSILTools."""
 
+import html
 import json
 import os
 import re
@@ -349,6 +350,9 @@ class FakeView:
             return self._scope_name_fn(point)
         return "source.sil"
 
+    def style_for_scope(self, scope):
+        return {}
+
     def show_popup(self, content, flags=0, location=-1, max_width=800, max_height=600, on_navigate=None, on_hide=None):
         self._popup_visible = True
         self._last_popup = {
@@ -393,6 +397,16 @@ class FakeView:
             else:
                 self._text = args.get("content", "")
                 self._change_count += 1
+        elif cmd == "sil_apply_updates":
+            sil_sqlite_query.SilApplyUpdatesCommand(cast(Any, self)).run(None, **args)
+        elif cmd == "sil_preview_updates":
+            sil_sqlite_query.SilPreviewUpdatesCommand(cast(Any, self)).run(None)
+        elif cmd == "sil_export_updated_copy":
+            sil_sqlite_query.SilExportUpdatedCopyCommand(cast(Any, self)).run(None)
+        elif cmd == "sil_undo_last_update":
+            sil_sqlite_query.SilUndoLastUpdateCommand(cast(Any, self)).run(None)
+        elif cmd == "sil_discard_updates":
+            sil_sqlite_query.SilDiscardUpdatesCommand(cast(Any, self)).run(None, **args)
 
 
 class FakeWindow:
@@ -575,6 +589,10 @@ class FakeSublimeModule(types.ModuleType):
 
     def message_dialog(self, msg):
         self._messages.append(msg)
+
+    def ok_cancel_dialog(self, msg, ok_title=""):
+        self._messages.append(("OK_CANCEL", msg, ok_title))
+        return getattr(self, "_next_ok_cancel", True)
 
     def status_message(self, msg):
         if self._windows:
@@ -1632,6 +1650,389 @@ class SilToolsTestCase(unittest.TestCase):
         on_scope_s(0)
         self.assertIn(("sil_execute_scratchpad", {"max_rows_override": 0}), scratch._commands)
         self.assertEqual(settings.get("max_result_rows"), 75000)
+
+    # 17. Leading-Zero Preservation in infer_column_types
+    def test_leading_zero_preserved_as_text_in_type_inference(self):
+        cols = ["UPC", "DEPT", "ZERO", "COUNT", "PRICE"]
+        rows = [
+            ["00123", "01", "0", "42", "1.25"],
+            ["00456", "-05", "0", "7", "0.50"],
+        ]
+        inferred = sil_sqlite_query.infer_column_types(cols, rows)
+        self.assertEqual(inferred, ["TEXT", "TEXT", "INTEGER", "INTEGER", "REAL"])
+
+    # 18. DML & CTE Classification, Unfiltered WHERE Guard, and Multi-Statement Splitter
+    def test_sql_classification_cte_unfiltered_guard_and_splitter(self):
+        self.assertEqual(
+            sil_sqlite_query.classify_sql_statement("-- comment\n/* block */ SELECT * FROM ITEMS"),
+            "SELECT",
+        )
+        self.assertEqual(
+            sil_sqlite_query.classify_sql_statement("WITH targets AS (SELECT 1) UPDATE ITEMS SET AMOUNT = 5 WHERE DOCNO = '1';"),
+            "UPDATE",
+        )
+        self.assertEqual(
+            sil_sqlite_query.classify_sql_statement("WITH d AS (SELECT 1) DELETE FROM ITEMS WHERE DOCNO = '1'"),
+            "DELETE",
+        )
+        self.assertTrue(
+            sil_sqlite_query.is_mutating_sql("WITH x AS (SELECT 'a;b') UPDATE ITEMS SET NOTE = 'done' WHERE DOCNO = '1'")
+        )
+        self.assertFalse(sil_sqlite_query.is_mutating_sql("SELECT * FROM ITEMS; -- clean"))
+
+        # Unfiltered WHERE detection must ignore 'WHERE' in comments/strings/CTEs
+        self.assertEqual(
+            sil_sqlite_query.is_unfiltered_dml("UPDATE ITEMS SET NOTE = 'WHERE x=1' /* WHERE y=2 */"),
+            "UPDATE",
+        )
+        self.assertEqual(
+            sil_sqlite_query.is_unfiltered_dml("WITH c AS (SELECT * FROM T WHERE id = 1) DELETE FROM ITEMS"),
+            "DELETE",
+        )
+        self.assertIsNone(
+            sil_sqlite_query.is_unfiltered_dml("UPDATE ITEMS SET NOTE = 'ok' WHERE DOCNO = '1001'")
+        )
+
+        # Quote- and comment-aware script splitting
+        script = "UPDATE ITEMS SET NOTE = 'a;b' /* ; */ WHERE DOCNO = '1';\n-- mid comment;\nSELECT * FROM ITEMS;"
+        stmts = sil_sqlite_query.split_sql_statements(script)
+        self.assertEqual(len(stmts), 2)
+        self.assertTrue(stmts[0].startswith("UPDATE ITEMS"))
+        self.assertTrue(stmts[1].endswith("SELECT * FROM ITEMS"))
+
+    # 19. Lazy Change Tracking, Atomic Multi-Statement Script, Undo & Discard
+    def test_lazy_change_tracking_undo_discard_and_atomic_script(self):
+        sil_view = self._make_view(SAMPLE_SIL, name="multi_script.sil", file_name=None)
+        sil_view.assign_syntax("Packages/RapscallionSILTools/SIL (Rainbow).sublime-syntax")
+        settings = FAKE_SUBLIME.load_settings("RapscallionSILTools.sublime-settings")
+        sess, _ = sil_sqlite_query.acquire_or_ingest_session(sil_view, settings)
+
+        # Read-only query should NOT attach change tracking triggers yet
+        res_sel = sil_sqlite_query.execute_sql_with_tracking(sess, "SELECT * FROM Rpt_Fin_Load;", settings)
+        self.assertFalse(res_sel["is_dml"])
+        self.assertFalse(sess.get("tracking_ready"))
+
+        # Multi-statement UPDATE + SELECT
+        res_u = sil_sqlite_query.execute_sql_with_tracking(
+            sess,
+            "UPDATE Rpt_Fin_Load SET AMOUNT = 999.99 WHERE DOCNO = '1001'; "
+            "SELECT AMOUNT FROM Rpt_Fin_Load WHERE DOCNO = '1001';",
+            settings,
+        )
+        self.assertTrue(sess.get("tracking_ready"))
+        self.assertTrue(res_u["is_dml"])
+        self.assertTrue(res_u["has_result_set"])
+        self.assertEqual(res_u["affected_rows"], 1)
+        self.assertEqual(res_u["rows"], [(999.99,)])
+        self.assertTrue(sess["has_pending_updates"])
+
+        # Atomic rollback when second statement in script fails
+        with self.assertRaises(sqlite3.Error):
+            sil_sqlite_query.execute_sql_with_tracking(
+                sess,
+                "DELETE FROM Rpt_Fin_Load WHERE DOCNO = '1002'; SELECT * FROM NO_SUCH_TABLE;",
+                settings,
+            )
+        cnt_after_err = sess["conn"].execute("SELECT COUNT(*) FROM Rpt_Fin_Load;").fetchone()[0]
+        self.assertEqual(cnt_after_err, 3)
+
+        # INSERT + DELETE, then Undo Last Update
+        sil_sqlite_query.execute_sql_with_tracking(
+            sess,
+            "INSERT INTO Rpt_Fin_Load (DOCNO, CUSTOMER, AMOUNT, NOTE) VALUES ('1004', 'Zoe', 12.34, 'New');",
+            settings,
+        )
+        self.assertEqual(sess["pending_counts"], {"inserted": 1, "updated": 1, "deleted": 0})
+        undone = sil_sqlite_query.undo_last_update(sess)
+        self.assertIsNotNone(undone)
+        self.assertEqual(sess["pending_counts"], {"inserted": 0, "updated": 1, "deleted": 0})
+
+        # Discard all remaining pending updates -> clean restored state
+        sil_sqlite_query.discard_all_updates(sess)
+        self.assertFalse(sess["has_pending_updates"])
+        orig_amt = sess["conn"].execute("SELECT AMOUNT FROM Rpt_Fin_Load WHERE DOCNO = '1001'").fetchone()[0]
+        self.assertEqual(orig_amt, 250.5)
+
+    # 20. Surgical SIL Write-Back Fidelity Across Update / Delete / Insert & Consecutive Applies
+    def test_surgical_sil_writeback_preserves_formatting_and_multi_table(self):
+        raw_sil = (
+            "@SET_FLAG(1);\n"
+            "-- Leading file comment\n"
+            "@CREATE(CREATE VIEW Items AS SELECT\n"
+            "  Code,\n"
+            "  Qty,\n"
+            "  Note\n"
+            "FROM Items VALUES\n"
+            "  ('00123',   10,  'Keep  Spaces'),\n"
+            "  -- mid comment inside table\n"
+            "  ('00456',   20,  'Untouched row'),\n"
+            "  ('00789',   30,  'Will delete last')\n"
+            ");\n\n"
+            "@CREATE(CREATE VIEW OtherTbl AS SELECT K, V FROM OtherTbl VALUES\n"
+            "  ('A', 1));\n"
+        )
+        sil_view = self._make_view(raw_sil, name="surgical.sil", file_name=None)
+        sil_view.assign_syntax("Packages/RapscallionSILTools/SIL (Rainbow).sublime-syntax")
+        settings = FAKE_SUBLIME.load_settings("RapscallionSILTools.sublime-settings")
+        sess, _ = sil_sqlite_query.acquire_or_ingest_session(sil_view, settings)
+
+        # Round 1: Update col 2 of row 1 (leaving '00123' and 'Keep  Spaces' untouched), delete final row 3
+        sil_sqlite_query.execute_sql_with_tracking(
+            sess,
+            "UPDATE Items SET QTY = 99 WHERE CODE = '00123'; DELETE FROM Items WHERE CODE = '00789';",
+            settings,
+        )
+        sil_view.run_command("sil_apply_updates")
+        round1 = sil_view.substr(FakeRegion(0, sil_view.size()))
+        self.assertIn("@SET_FLAG(1);", round1)
+        self.assertIn("-- mid comment inside table", round1)
+        # Untouched columns on updated row keep exact spacing
+        self.assertIn("('00123',   99,  'Keep  Spaces'),", round1)
+        # New last tuple had its comma stripped cleanly because '00789' was deleted
+        self.assertIn("('00456',   20,  'Untouched row')\n);", round1)
+        # Second table completely untouched
+        self.assertIn("@CREATE(CREATE VIEW OtherTbl AS SELECT K, V FROM OtherTbl VALUES\n  ('A', 1));", round1)
+        self.assertFalse(sess["has_pending_updates"])
+
+        # Round 2: Insert a new row after previous Apply, and update row 2
+        sil_sqlite_query.execute_sql_with_tracking(
+            sess,
+            "UPDATE Items SET NOTE = 'Edited 2' WHERE CODE = '00456'; "
+            "INSERT INTO Items (CODE, QTY, NOTE) VALUES ('00999', 5, 'Inserted');",
+            settings,
+        )
+        sil_view.run_command("sil_apply_updates")
+        round2 = sil_view.substr(FakeRegion(0, sil_view.size()))
+        self.assertIn("('00456',   20,  'Edited 2'),\n  ('00999', 5, 'Inserted')\n);", round2)
+
+    # 21. Surgical CSV / TSV Write-Back Preserving Comment Headers & Untouched Rows
+    def test_surgical_csv_and_tsv_writeback_preserves_comments(self):
+        raw_csv = "# Source Header Comment\n-- Second comment\nID,CODE,AMOUNT\n1,0010,12.50\n2,0020,25.00\n3,0030,37.50\n"
+        csv_view = self._make_view(raw_csv, name="data.csv", file_name=None)
+        csv_view.assign_syntax("Packages/Text/CSV.sublime-syntax")
+        settings = FAKE_SUBLIME.load_settings("RapscallionSILTools.sublime-settings")
+        sess, _ = sil_sqlite_query.acquire_or_ingest_session(csv_view, settings)
+
+        sil_sqlite_query.execute_sql_with_tracking(
+            sess,
+            "UPDATE DATA SET AMOUNT = 99.0 WHERE ID = 2; DELETE FROM DATA WHERE ID = 1; "
+            "INSERT INTO DATA (ID, CODE, AMOUNT) VALUES (4, '0040', 50.25);",
+            settings,
+        )
+        patched, counts, _ = sil_sqlite_query.build_patched_source_text(raw_csv, sess, settings)
+        self.assertEqual(counts, {"inserted": 1, "updated": 1, "deleted": 1})
+        self.assertTrue(patched.startswith("# Source Header Comment\n-- Second comment\nID,CODE,AMOUNT\n"))
+        self.assertNotIn("1,0010,12.50", patched)
+        self.assertIn("2,0020,99.0\n", patched)
+        self.assertIn("3,0030,37.50\n", patched)
+        self.assertIn("4,0040,50.25\n", patched)
+
+    # 22. DML Queries Do Not Clobber Results Tab & End-to-End Query Bar Commands
+    def test_dml_does_not_clobber_results_tab_and_updates_toolbar(self):
+        settings = FAKE_SUBLIME.load_settings("RapscallionSILTools.sublime-settings")
+        settings.set("update_apply_mode", "staged")
+        settings.set("confirm_unfiltered_updates", True)
+        settings.set("keep_query_panel_open", True)
+
+        sil_view = self._make_view(SAMPLE_SIL, name="qbar_dml.sil", file_name=None)
+        sil_view.assign_syntax("Packages/RapscallionSILTools/SIL (Rainbow).sublime-syntax")
+
+        # Simulate existing Results tab that must NOT be wiped by UPDATE
+        res_view = self._make_view("EXISTING_RESULT\nkeep_me\n", name="Rpt_Fin_Load Results.csv")
+        res_view.set_scratch(True)
+        res_view.settings().set("sil_results_source_id", sil_view.id())
+        res_view.settings().set("is_sil_results_view", True)
+
+        panel = self.window.create_output_panel(sil_sqlite_query.QUERY_BAR_PANEL_NAME)
+        panel.settings().set("is_sil_query_bar", True)
+        panel.settings().set("sil_source_view_id", sil_view.id())
+        panel.settings().set("sil_table_name", "Rpt_Fin_Load")
+        panel._text = "-- Press Enter to execute SQL on [Rpt_Fin_Load]\nUPDATE Rpt_Fin_Load SET AMOUNT = 777.0 WHERE DOCNO = '1001'"
+
+        cmd = sil_sqlite_query.SilExecuteQueryBarCommand(cast(Any, panel))
+        cmd.run(None)
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            st_cur = sil_sqlite_query.QUERY_BAR_STATE.get(self.window.id(), {})
+            if not st_cur.get("running", False) and "Updated 1 row" in st_cur.get("last_status", ""):
+                break
+            time.sleep(0.02)
+        st_cur = sil_sqlite_query.QUERY_BAR_STATE.get(self.window.id(), {})
+        self.assertIn("Updated 1 row", st_cur.get("last_status", ""))
+
+        # Toolbar phantom shows [Diff], [Apply], [Export Copy], [Undo]
+        pset = sil_sqlite_query.QUERY_BAR_PHANTOMS.get(panel.id())
+        self.assertIsNotNone(pset)
+        self.assertIn("action:preview_updates", pset.phantoms[0].content)
+        self.assertIn("action:apply_updates", pset.phantoms[0].content)
+        self.assertIn("action:export_updated", pset.phantoms[0].content)
+        self.assertIn("action:undo_update", pset.phantoms[0].content)
+
+        # Results tab preserved verbatim!
+        self.assertEqual(res_view.substr(FakeRegion(0, res_view.size())), "EXISTING_RESULT\nkeep_me\n")
+        self.assertIn("SIL Updated:", sil_view._status.get(sil_sqlite_query.SIL_CACHE_STATUS_KEY, ""))
+
+        # Preview diff command opens diff tab
+        views_before = len(self.window.views())
+        sil_view.run_command("sil_preview_updates")
+        self.assertEqual(len(self.window.views()), views_before + 1)
+        diff_view = self.window.views()[-1]
+        self.assertIn("777", diff_view.substr(FakeRegion(0, diff_view.size())))
+
+        # Export Copy opens new tab without modifying source
+        sil_view.run_command("sil_export_updated_copy")
+        copy_view = self.window.views()[-1]
+        self.assertIn("777.0", copy_view.substr(FakeRegion(0, copy_view.size())))
+        self.assertNotIn("777.0", sil_view.substr(FakeRegion(0, sil_view.size())))
+
+        # Apply patches source view and clears dirty indicator
+        sil_view.run_command("sil_apply_updates")
+        self.assertIn("777.0", sil_view.substr(FakeRegion(0, sil_view.size())))
+        self.assertTrue(sil_view._status.get(sil_sqlite_query.SIL_CACHE_STATUS_KEY, "").startswith("SIL Ready:"))
+
+    # 23. Bundled CSV & TSV Rainbow Syntax Files and Auto-Detection
+    def test_csv_and_tsv_rainbow_syntax_files_and_auto_detection(self):
+        csv_syn_path = os.path.join(PKG_DIR, "CSV (Rainbow).sublime-syntax")
+        tsv_syn_path = os.path.join(PKG_DIR, "TSV (Rainbow).sublime-syntax")
+        self.assertTrue(os.path.isfile(csv_syn_path))
+        self.assertTrue(os.path.isfile(tsv_syn_path))
+
+        with open(csv_syn_path, "r", encoding="utf-8") as fh:
+            csv_yaml = fh.read()
+        with open(tsv_syn_path, "r", encoding="utf-8") as fh:
+            tsv_yaml = fh.read()
+        self.assertIn("scope: text.rainbow.csv", csv_yaml)
+        self.assertIn("scope: text.rainbow.tsv", tsv_yaml)
+        self.assertIn("markup.rainbow10", csv_yaml)
+        self.assertIn("markup.rainbow10", tsv_yaml)
+
+        settings = FAKE_SUBLIME.load_settings("RapscallionSILTools.sublime-settings")
+        settings.set("auto_assign_csv_rainbow_syntax", True)
+        settings.set("preferred_csv_syntax", "")
+
+        detector = sil_syntax_detector.AutoSilSyntaxDetector()
+        csv_view = self._make_view("ID,NAME\n1,Alice\n", name="sample.csv", file_name="C:\\tmp\\sample.csv")
+        tsv_view = self._make_view("ID\tNAME\n1\tAlice\n", name="sample.tsv", file_name="C:\\tmp\\sample.tsv")
+        detector.on_load(csv_view)
+        detector.on_load(tsv_view)
+        self.assertEqual(csv_view.settings().get("syntax"), sil_syntax_detector.CSV_SYNTAX)
+        self.assertEqual(tsv_view.settings().get("syntax"), sil_syntax_detector.TSV_SYNTAX)
+
+        # preferred_csv_syntax overrides CSV (Rainbow) when non-empty
+        settings.set("preferred_csv_syntax", "Packages/Custom/MyCSV.sublime-syntax")
+        csv_custom = self._make_view("A,B\n1,2\n", name="custom.csv", file_name="C:\\tmp\\custom.csv")
+        detector.on_load(csv_custom)
+        self.assertEqual(csv_custom.settings().get("syntax"), "Packages/Custom/MyCSV.sublime-syntax")
+
+        # auto_assign_csv_rainbow_syntax=False leaves non-SIL syntax untouched
+        settings.set("preferred_csv_syntax", "")
+        settings.set("auto_assign_csv_rainbow_syntax", False)
+        csv_plain = self._make_view("A,B\n1,2\n", name="plain.csv", file_name="C:\\tmp\\plain.csv")
+        csv_plain.assign_syntax("Packages/Text/Plain text.tmLanguage")
+        detector.on_load(csv_plain)
+        self.assertEqual(csv_plain.settings().get("syntax"), "Packages/Text/Plain text.tmLanguage")
+        settings.set("auto_assign_csv_rainbow_syntax", True)
+
+        # export_query_results assigns built-in CSV/TSV Rainbow syntax cleanly
+        settings.set("default_result_format", "csv")
+        out_csv = sil_sqlite_query.export_query_results(self.window, "TBL", ["A", "B"], [(1, "x")], 1.0)
+        self.assertEqual(out_csv.settings().get("syntax"), sil_syntax_detector.CSV_SYNTAX)
+        settings.set("default_result_format", "tsv")
+        out_tsv = sil_sqlite_query.export_query_results(self.window, "TBL2", ["A", "B"], [(1, "x")], 1.0)
+        self.assertEqual(out_tsv.settings().get("syntax"), sil_syntax_detector.TSV_SYNTAX)
+        settings.set("default_result_format", "csv")
+
+    # 24. CSV / TSV / Semicolon / Pipe Hover Popups on Data and Header Rows
+    def test_csv_tsv_hover_popup_data_and_header_rows(self):
+        listener = sil_field_hover.SilFieldHoverListener()
+        csv_text = '# comment line\nID,"Full Name","Amount"\n1,"Smith, ""Bob""",42.50\n'
+        csv_view = self._make_view(csv_text, name="hover.csv", file_name="C:\\tmp\\hover.csv")
+        csv_view.assign_syntax(sil_syntax_detector.CSV_SYNTAX)
+
+        # Data row hover on second quoted column ("Smith, ""Bob""")
+        pt_data_col2 = csv_text.index('"Smith') + 3
+        listener.on_hover(csv_view, pt_data_col2, FAKE_SUBLIME.HOVER_TEXT)
+        self.assertIsNotNone(csv_view._last_popup)
+        pop_html = csv_view._last_popup["content"]
+        self.assertIn("Col 2:", pop_html)
+        self.assertIn("Full Name", pop_html)
+        self.assertIn('Smith, "Bob"', html.unescape(pop_html))
+        self.assertIn("Filter =", pop_html)
+        self.assertNotIn("color-mix(", pop_html)
+
+        # Header row hover: shows Freq/Copy + (Header) badge without Filter =
+        csv_view._last_popup = None
+        pt_hdr_col2 = csv_text.index('"Full Name"') + 2
+        listener.on_hover(csv_view, pt_hdr_col2, FAKE_SUBLIME.HOVER_TEXT)
+        self.assertIsNotNone(csv_view._last_popup)
+        hdr_html = csv_view._last_popup["content"]
+        self.assertIn("(Header)", hdr_html)
+        self.assertIn("action:freq", hdr_html)
+        self.assertNotIn("action:filter_eq", hdr_html)
+
+        # TSV hover
+        tsv_text = "CODE\tQTY\n00123\t15\n"
+        tsv_view = self._make_view(tsv_text, name="hover.tsv", file_name="C:\\tmp\\hover.tsv")
+        tsv_view.assign_syntax(sil_syntax_detector.TSV_SYNTAX)
+        listener.on_hover(tsv_view, tsv_text.index("15"), FAKE_SUBLIME.HOVER_TEXT)
+        self.assertIn("Col 2:", tsv_view._last_popup["content"])
+        self.assertIn("QTY", tsv_view._last_popup["content"])
+        self.assertIn("15", tsv_view._last_popup["content"])
+
+        # Pipe-delimited hover auto-detection
+        pipe_text = "DEPT|DESC|ACTIVE\n10|DAIRY|Y\n"
+        pipe_view = self._make_view(pipe_text, name="pipe.csv", file_name="C:\\tmp\\pipe.csv")
+        listener.on_hover(pipe_view, pipe_text.index("DAIRY") + 1, FAKE_SUBLIME.HOVER_TEXT)
+        self.assertIn("Col 2:", pipe_view._last_popup["content"])
+        self.assertIn("DESC", pipe_view._last_popup["content"])
+        self.assertIn("DAIRY", pipe_view._last_popup["content"])
+
+    # 25. CSV Hover SQL Actions Normalize Headers & Status Bar Tracks TSV/Results
+    def test_csv_hover_sql_actions_normalize_headers_and_status_bar(self):
+        listener = sil_field_hover.SilFieldHoverListener()
+        csv_text = '"Order Date","1st Dept"\n2026-12-01,Bakery\n'
+        csv_view = self._make_view(csv_text, name="orders.csv", file_name="C:\\tmp\\orders.csv")
+        csv_view.assign_syntax(sil_syntax_detector.CSV_SYNTAX)
+
+        pt = csv_text.index("2026-12-01") + 2
+        listener.on_hover(csv_view, pt, FAKE_SUBLIME.HOVER_TEXT)
+        csv_view._commands.clear()
+        csv_view._last_popup["on_navigate"]("action:filter_eq")
+
+        q_calls = [args for cmd, args in csv_view._commands if cmd == "sil_sqlite_query"]
+        self.assertEqual(len(q_calls), 1)
+        self.assertIn('"ORDER_DATE"', q_calls[0]["initial_query"])
+        self.assertIn("2026-12-01", q_calls[0]["initial_query"])
+
+        # Status bar indicator updates across .csv, .tsv, and Frequency.csv
+        csv_view.sel().clear()
+        csv_view.sel().add(FakeRegion(csv_text.index("Bakery") + 1))
+        listener.on_selection_modified_async(csv_view)
+        self.assertEqual(csv_view._status.get("sil_col_indicator"), "Col 2: 1st Dept")
+
+        tsv_text = "SKU\tPRICE\nA1\t9.99\n"
+        tsv_view = self._make_view(tsv_text, name="Results.tsv", file_name=None)
+        tsv_view.sel().clear()
+        tsv_view.sel().add(FakeRegion(tsv_text.index("9.99") + 1))
+        listener.on_selection_modified_async(tsv_view)
+        self.assertEqual(tsv_view._status.get("sil_col_indicator"), "Col 2: PRICE")
+
+    # 26. Alt+G Go to Column Works on TSV Files
+    def test_goto_column_works_on_tsv_files(self):
+        tsv_text = "UPC\tITEM_DESC\tQTY\n00123\tWhole Milk\t4\n"
+        tsv_view = self._make_view(tsv_text, name="stock.tsv", file_name="C:\\tmp\\stock.tsv")
+        tsv_view.assign_syntax(sil_syntax_detector.TSV_SYNTAX)
+        tsv_view.sel().clear()
+        tsv_view.sel().add(FakeRegion(tsv_text.index("00123")))
+
+        sil_sqlite_query.SilGotoColumnCommand(cast(Any, tsv_view)).run(None)
+        items, on_pick, _ = cast(Any, self.window._last_quick_panel)
+        self.assertEqual(len(items), 3)
+        self.assertIn("Col 2: ITEM_DESC", items[1][0])
+        self.assertIn("Whole Milk", items[1][1])
+        on_pick(1)
+        selected = tsv_view.substr(tsv_view.sel()[0])
+        self.assertEqual(selected, "Whole Milk")
 
 
 if __name__ == "__main__":

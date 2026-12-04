@@ -1,0 +1,243 @@
+%YAML 1.2
+---
+name: TSV (Rainbow)
+file_extensions:
+  - tsv
+scope: text.rainbow.tsv
+
+contexts:
+  main:
+    - match: '^[ \t]*(?:#|--).*$'
+      scope: comment.line
+    - match: '^(?=[^\r\n])'
+      push: col1
+
+  col1:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col2
+    - match: '$'
+      pop: true
+    - include: field_1
+
+  col2:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col3
+    - match: '$'
+      pop: true
+    - include: field_2
+
+  col3:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col4
+    - match: '$'
+      pop: true
+    - include: field_3
+
+  col4:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col5
+    - match: '$'
+      pop: true
+    - include: field_4
+
+  col5:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col6
+    - match: '$'
+      pop: true
+    - include: field_5
+
+  col6:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col7
+    - match: '$'
+      pop: true
+    - include: field_6
+
+  col7:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col8
+    - match: '$'
+      pop: true
+    - include: field_7
+
+  col8:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col9
+    - match: '$'
+      pop: true
+    - include: field_8
+
+  col9:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col10
+    - match: '$'
+      pop: true
+    - include: field_9
+
+  col10:
+    - match: '\t'
+      scope: punctuation.separator.sequence
+      set: col1
+    - match: '$'
+      pop: true
+    - include: field_10
+
+  field_1:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow1.tsv markup.rainbow1 markup.deleted.tsv
+      push: q_field_1
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow1.tsv markup.rainbow1 markup.deleted.tsv
+
+  q_field_1:
+    - meta_scope: markup.rainbow1.tsv markup.rainbow1 markup.deleted.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_2:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow2.tsv markup.rainbow2 constant.numeric.tsv
+      push: q_field_2
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow2.tsv markup.rainbow2 constant.numeric.tsv
+
+  q_field_2:
+    - meta_scope: markup.rainbow2.tsv markup.rainbow2 constant.numeric.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_3:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow3.tsv markup.rainbow3 markup.inserted.tsv string.quoted.double.tsv
+      push: q_field_3
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow3.tsv markup.rainbow3 markup.inserted.tsv string.quoted.double.tsv
+
+  q_field_3:
+    - meta_scope: markup.rainbow3.tsv markup.rainbow3 markup.inserted.tsv string.quoted.double.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_4:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow4.tsv markup.rainbow4 entity.name.function.tsv
+      push: q_field_4
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow4.tsv markup.rainbow4 entity.name.function.tsv
+
+  q_field_4:
+    - meta_scope: markup.rainbow4.tsv markup.rainbow4 entity.name.function.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_5:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow5.tsv markup.rainbow5 keyword.control.tsv
+      push: q_field_5
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow5.tsv markup.rainbow5 keyword.control.tsv
+
+  q_field_5:
+    - meta_scope: markup.rainbow5.tsv markup.rainbow5 keyword.control.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_6:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow6.tsv markup.rainbow6 variable.parameter.tsv
+      push: q_field_6
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow6.tsv markup.rainbow6 variable.parameter.tsv
+
+  q_field_6:
+    - meta_scope: markup.rainbow6.tsv markup.rainbow6 variable.parameter.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_7:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow7.tsv markup.rainbow7 support.type.tsv
+      push: q_field_7
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow7.tsv markup.rainbow7 support.type.tsv
+
+  q_field_7:
+    - meta_scope: markup.rainbow7.tsv markup.rainbow7 support.type.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_8:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow8.tsv markup.rainbow8 entity.other.attribute-name.tsv
+      push: q_field_8
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow8.tsv markup.rainbow8 entity.other.attribute-name.tsv
+
+  q_field_8:
+    - meta_scope: markup.rainbow8.tsv markup.rainbow8 entity.other.attribute-name.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_9:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow9.tsv markup.rainbow9 string.quoted.single.tsv
+      push: q_field_9
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow9.tsv markup.rainbow9 string.quoted.single.tsv
+
+  q_field_9:
+    - meta_scope: markup.rainbow9.tsv markup.rainbow9 string.quoted.single.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true
+
+  field_10:
+    - match: '"'
+      scope: punctuation.definition.string.begin.tsv markup.rainbow10.tsv markup.rainbow10 punctuation.section.tsv
+      push: q_field_10
+    - match: '[^\t"\r\n]+'
+      scope: markup.rainbow10.tsv markup.rainbow10 punctuation.section.tsv
+
+  q_field_10:
+    - meta_scope: markup.rainbow10.tsv markup.rainbow10 punctuation.section.tsv
+    - match: '""'
+      scope: constant.character.escape.tsv
+    - match: '"'
+      scope: punctuation.definition.string.end.tsv
+      pop: true

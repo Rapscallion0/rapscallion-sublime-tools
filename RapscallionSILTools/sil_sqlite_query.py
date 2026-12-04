@@ -13,13 +13,21 @@ import json
 from collections import OrderedDict
 
 try:
-    from .sil_field_hover import parse_row_at_point, parse_csv_column_at_point, get_header_fields, is_sil_or_csv_view, show_field_popup
+    from .sil_field_hover import (
+        parse_row_at_point,
+        parse_csv_column_at_point,
+        get_header_fields,
+        is_sil_or_csv_view,
+        show_field_popup,
+        detect_csv_delimiter,
+    )
 except Exception:
     parse_row_at_point = None
     parse_csv_column_at_point = None
     get_header_fields = None
     is_sil_or_csv_view = lambda view: False
     show_field_popup = None
+    detect_csv_delimiter = None
 
 ACTIVE_COMPLETIONS = {
     "columns": [],
@@ -165,17 +173,228 @@ def _assign_sil_sql_syntax(view):
         except Exception:
             pass
 
+_MUTATING_SQL_VERBS = {
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "DROP",
+    "ALTER",
+    "CREATE",
+    "REPLACE",
+    "TRUNCATE",
+    "VACUUM",
+    "ATTACH",
+    "DETACH",
+}
+
 _MUTATING_SQL_RE = re.compile(
     r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|VACUUM|ATTACH|DETACH)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
 
+def _skip_sql_ws_and_comments(sql, pos):
+    """Advance index past whitespace, `--` line comments, and `/* ... */` block comments."""
+    n = len(sql)
+    while pos < n:
+        ch = sql[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch == "-" and pos + 1 < n and sql[pos + 1] == "-":
+            nl = sql.find("\n", pos + 2)
+            pos = (nl + 1) if nl != -1 else n
+            continue
+        if ch == "/" and pos + 1 < n and sql[pos + 1] == "*":
+            end = sql.find("*/", pos + 2)
+            pos = (end + 2) if end != -1 else n
+            continue
+        break
+    return pos
+
+
+def _scan_sql_quoted(sql, pos):
+    """Advance index past a quoted literal/identifier ('...', "...", `...`, or [...])."""
+    n = len(sql)
+    q = sql[pos]
+    pos += 1
+    if q == "[":
+        end = sql.find("]", pos)
+        return (end + 1) if end != -1 else n
+    while pos < n:
+        idx = sql.find(q, pos)
+        if idx == -1:
+            return n
+        if idx + 1 < n and sql[idx + 1] == q:
+            pos = idx + 2
+            continue
+        return idx + 1
+    return n
+
+
+def split_sql_statements(sql):
+    """Split a SQL script into non-empty statements on top-level semicolons."""
+    if not sql:
+        return []
+    stmts = []
+    n = len(sql)
+    i = 0
+    stmt_start = 0
+    has_code = False
+
+    while i < n:
+        ch = sql[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            nl = sql.find("\n", i + 2)
+            i = (nl + 1) if nl != -1 else n
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            i = (end + 2) if end != -1 else n
+            continue
+        if ch in ("'", '"', "`", "["):
+            has_code = True
+            i = _scan_sql_quoted(sql, i)
+            continue
+        if ch == ";":
+            chunk = sql[stmt_start:i].strip()
+            if chunk and has_code:
+                stmts.append(chunk)
+            stmt_start = i + 1
+            has_code = False
+            i += 1
+            continue
+        has_code = True
+        i += 1
+
+    tail = sql[stmt_start:].strip()
+    if tail and has_code:
+        stmts.append(tail)
+    return stmts
+
+
+def classify_sql_statement(sql):
+    """Return the main SQL verb ('SELECT', 'UPDATE', 'DELETE', 'INSERT', 'REPLACE', etc.), handling CTEs."""
+    if not sql:
+        return "OTHER"
+    n = len(sql)
+    i = _skip_sql_ws_and_comments(sql, 0)
+    if i >= n:
+        return "OTHER"
+
+    m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", sql[i:])
+    if not m:
+        return "OTHER"
+    verb = m.group(0).upper()
+    if verb != "WITH":
+        return verb
+
+    # Skip WITH [RECURSIVE] cte_name [(cols)] AS [NOT] [MATERIALIZED] ( ... ) [, ...]
+    i = _skip_sql_ws_and_comments(sql, i + len(m.group(0)))
+    if i < n and sql[i:].upper().startswith("RECURSIVE"):
+        m_rec = re.match(r"RECURSIVE\b", sql[i:], re.IGNORECASE)
+        if m_rec:
+            i = _skip_sql_ws_and_comments(sql, i + len(m_rec.group(0)))
+
+    depth = 0
+    saw_cte_body = False
+    while i < n:
+        i = _skip_sql_ws_and_comments(sql, i)
+        if i >= n:
+            break
+        ch = sql[i]
+        if ch in ("'", '"', "`", "["):
+            i = _scan_sql_quoted(sql, i)
+            continue
+        if ch == "(":
+            depth += 1
+            saw_cte_body = True
+            i += 1
+            continue
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+            i += 1
+            continue
+        if depth > 0:
+            i += 1
+            continue
+        if ch == ",":
+            saw_cte_body = False
+            i += 1
+            continue
+        mw = re.match(r"[A-Za-z_][A-Za-z0-9_]*", sql[i:])
+        if mw:
+            w = mw.group(0).upper()
+            if saw_cte_body and w in ("SELECT", "UPDATE", "DELETE", "INSERT", "REPLACE"):
+                return w
+            i += len(mw.group(0))
+            continue
+        i += 1
+
+    return "WITH"
+
+
+def _top_level_sql_text(stmt):
+    """Return depth-0 SQL text with strings, comments, and parenthesized subqueries stripped."""
+    chars = []
+    n = len(stmt)
+    i = 0
+    depth = 0
+    while i < n:
+        ch = stmt[i]
+        if ch == "-" and i + 1 < n and stmt[i + 1] == "-":
+            nl = stmt.find("\n", i + 2)
+            i = (nl + 1) if nl != -1 else n
+            chars.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and stmt[i + 1] == "*":
+            end = stmt.find("*/", i + 2)
+            i = (end + 2) if end != -1 else n
+            chars.append(" ")
+            continue
+        if ch in ("'", '"', "`", "["):
+            i = _scan_sql_quoted(stmt, i)
+            chars.append(" ")
+            continue
+        if ch == "(":
+            depth += 1
+            chars.append(" ")
+            i += 1
+            continue
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+            chars.append(" ")
+            i += 1
+            continue
+        chars.append(ch if depth == 0 else " ")
+        i += 1
+    return "".join(chars)
+
+
+def is_unfiltered_dml(sql):
+    """Return 'UPDATE' or 'DELETE' if any statement mutates rows without a top-level WHERE clause."""
+    for stmt in split_sql_statements(sql):
+        verb = classify_sql_statement(stmt)
+        if verb in ("UPDATE", "DELETE"):
+            top = _top_level_sql_text(stmt)
+            if not re.search(r"\bWHERE\b", top, re.IGNORECASE):
+                return verb
+    return None
+
+
 def is_mutating_sql(sql):
-    """Return True if the SQL statement modifies schema or data."""
+    """Return True if any SQL statement in `sql` modifies schema or data."""
     if not sql:
         return False
-    return bool(_MUTATING_SQL_RE.match(sql))
+    stmts = split_sql_statements(sql)
+    if not stmts:
+        return bool(_MUTATING_SQL_RE.match(sql))
+    return any(classify_sql_statement(s) in _MUTATING_SQL_VERBS for s in stmts)
 
 
 def _close_conn_safe(conn):
@@ -290,7 +509,11 @@ def update_cache_status_indicator(view, settings=None):
         tables = session.get("tables") or {}
         tcount = len(tables)
         compact = _format_compact_rows(total_rows)
-        badge = f"SIL Ready: {compact} rows" if total_rows > 0 else "SIL Ready"
+        if session.get("has_pending_updates"):
+            p_badge = format_pending_badge(session.get("pending_counts") or {})
+            badge = f"SIL Updated: {p_badge} pending" if p_badge else "SIL Updated: pending"
+        else:
+            badge = f"SIL Ready: {compact} rows" if total_rows > 0 else "SIL Ready"
         if tcount > 1:
             badge += f" · {tcount} tables"
         view.set_status(SIL_CACHE_STATUS_KEY, badge)
@@ -426,6 +649,12 @@ def acquire_or_ingest_session(view, settings, progress=None):
             "query_lock": threading.Lock(),
             "error": None,
             "ephemeral": True,
+            "tracking_ready": False,
+            "update_stack": [],
+            "next_update_id": 1,
+            "has_pending_updates": False,
+            "pending_counts": {"inserted": 0, "updated": 0, "deleted": 0},
+            "rowid_order": {},
         }, False
 
     vid = view.id()
@@ -470,6 +699,12 @@ def acquire_or_ingest_session(view, settings, progress=None):
                 "query_lock": threading.Lock(),
                 "error": None,
                 "ephemeral": False,
+                "tracking_ready": False,
+                "update_stack": [],
+                "next_update_id": 1,
+                "has_pending_updates": False,
+                "pending_counts": {"inserted": 0, "updated": 0, "deleted": 0},
+                "rowid_order": {},
             }
             SIL_DB_CACHE[vid] = session
             SIL_DB_CACHE.move_to_end(vid)
@@ -745,6 +980,987 @@ def _execute_bounded_query(conn, q_lock, query, settings, max_rows_override=None
         with q_lock:
             return _run()
     return _run()
+
+
+# ==============================================================================
+# Full DML Lazy Change Tracking, Atomic Scripts & In-Cache Undo
+# ==============================================================================
+
+def _escape_sql_ident(name):
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _supports_sqlite_json_array(conn):
+    try:
+        conn.execute("SELECT json_array(1)").fetchone()
+        return True
+    except Exception:
+        return False
+
+
+def _ensure_change_tracking(session):
+    """Lazily attach TEMP change-tracking log and triggers to `session['conn']` on first DML."""
+    if not session or session.get("tracking_ready"):
+        return
+    conn = session.get("conn")
+    if not conn:
+        return
+
+    use_json1 = _supports_sqlite_json_array(conn)
+    if not use_json1:
+        conn.create_function("_sil_pack_row", -1, lambda *args: json.dumps(list(args)))
+        pack_fn = "_sil_pack_row"
+    else:
+        pack_fn = "json_array"
+
+    conn.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS _sil_change_log ("
+        "seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "update_id INTEGER NOT NULL, "
+        "tbl TEXT NOT NULL, "
+        "op TEXT NOT NULL, "
+        "row_id INTEGER NOT NULL, "
+        "old_vals TEXT, "
+        "new_vals TEXT);"
+    )
+    conn.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS _sil_tracking_state ("
+        "id INTEGER PRIMARY KEY CHECK (id = 1), "
+        "active INTEGER NOT NULL, "
+        "current_update_id INTEGER NOT NULL);"
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO temp._sil_tracking_state (id, active, current_update_id) VALUES (1, 0, 0);"
+    )
+
+    tables = session.get("tables") or {}
+    for tbl, cols in tables.items():
+        if not cols:
+            continue
+        q_tbl = _escape_sql_ident(tbl)
+        safe_tbl = re.sub(r"[^\w]", "_", str(tbl))
+        tbl_lit = "'" + str(tbl).replace("'", "''") + "'"
+        new_expr = pack_fn + "(" + ", ".join("NEW." + _escape_sql_ident(c) for c in cols) + ")"
+        old_expr = pack_fn + "(" + ", ".join("OLD." + _escape_sql_ident(c) for c in cols) + ")"
+
+        conn.execute(
+            f"CREATE TEMP TRIGGER IF NOT EXISTS {_escape_sql_ident('_sil_trk_i_' + safe_tbl)} "
+            f"AFTER INSERT ON {q_tbl} "
+            f"WHEN (SELECT active FROM _sil_tracking_state WHERE id = 1) = 1 "
+            f"BEGIN "
+            f"INSERT INTO _sil_change_log (update_id, tbl, op, row_id, old_vals, new_vals) "
+            f"VALUES ((SELECT current_update_id FROM _sil_tracking_state WHERE id = 1), "
+            f"{tbl_lit}, 'I', NEW.rowid, NULL, {new_expr}); "
+            f"END;"
+        )
+        conn.execute(
+            f"CREATE TEMP TRIGGER IF NOT EXISTS {_escape_sql_ident('_sil_trk_u_' + safe_tbl)} "
+            f"AFTER UPDATE ON {q_tbl} "
+            f"WHEN (SELECT active FROM _sil_tracking_state WHERE id = 1) = 1 "
+            f"BEGIN "
+            f"INSERT INTO _sil_change_log (update_id, tbl, op, row_id, old_vals, new_vals) "
+            f"VALUES ((SELECT current_update_id FROM _sil_tracking_state WHERE id = 1), "
+            f"{tbl_lit}, 'U', NEW.rowid, {old_expr}, {new_expr}); "
+            f"END;"
+        )
+        conn.execute(
+            f"CREATE TEMP TRIGGER IF NOT EXISTS {_escape_sql_ident('_sil_trk_d_' + safe_tbl)} "
+            f"AFTER DELETE ON {q_tbl} "
+            f"WHEN (SELECT active FROM _sil_tracking_state WHERE id = 1) = 1 "
+            f"BEGIN "
+            f"INSERT INTO _sil_change_log (update_id, tbl, op, row_id, old_vals, new_vals) "
+            f"VALUES ((SELECT current_update_id FROM _sil_tracking_state WHERE id = 1), "
+            f"{tbl_lit}, 'D', OLD.rowid, {old_expr}, NULL); "
+            f"END;"
+        )
+
+    conn.commit()
+    session["tracking_ready"] = True
+    session.setdefault("update_stack", [])
+    session.setdefault("next_update_id", 1)
+    session.setdefault("has_pending_updates", False)
+    session.setdefault("pending_counts", {"inserted": 0, "updated": 0, "deleted": 0})
+    session.setdefault("rowid_order", {})
+
+
+def collect_pending_table_changes(session):
+    """Collapse `_sil_change_log` rows per `(table, rowid)` into net `{tbl: {rowid: {op, old, new}}}`."""
+    if not session or not session.get("tracking_ready"):
+        return {}
+    conn = session.get("conn")
+    if not conn:
+        return {}
+
+    per_tbl = {}
+    try:
+        rows = conn.execute(
+            "SELECT tbl, op, row_id, old_vals, new_vals FROM temp._sil_change_log ORDER BY seq ASC"
+        ).fetchall()
+    except Exception:
+        return {}
+
+    for tbl, op, row_id, old_raw, new_raw in rows:
+        tmap = per_tbl.setdefault(tbl, {})
+        cur = tmap.get(row_id)
+        old_v = json.loads(old_raw) if old_raw is not None else None
+        new_v = json.loads(new_raw) if new_raw is not None else None
+
+        if op == "I":
+            if cur is None:
+                tmap[row_id] = {"op": "I", "old": None, "new": new_v}
+            elif cur["op"] == "D":
+                if cur["old"] == new_v:
+                    del tmap[row_id]
+                else:
+                    tmap[row_id] = {"op": "U", "old": cur["old"], "new": new_v}
+            else:
+                tmap[row_id] = {"op": "I", "old": None, "new": new_v}
+        elif op == "U":
+            if cur is None:
+                if old_v != new_v:
+                    tmap[row_id] = {"op": "U", "old": old_v, "new": new_v}
+            elif cur["op"] == "I":
+                cur["new"] = new_v
+            elif cur["op"] == "U":
+                if cur["old"] == new_v:
+                    del tmap[row_id]
+                else:
+                    cur["new"] = new_v
+        elif op == "D":
+            if cur is None:
+                tmap[row_id] = {"op": "D", "old": old_v, "new": None}
+            elif cur["op"] == "I":
+                del tmap[row_id]
+            elif cur["op"] == "U":
+                tmap[row_id] = {"op": "D", "old": cur["old"], "new": None}
+
+    return {tbl: tmap for tbl, tmap in per_tbl.items() if tmap}
+
+
+def refresh_pending_summary(session):
+    """Recompute pending counts and dirty flag on `session` from tracked SQLite deltas."""
+    changes = collect_pending_table_changes(session)
+    counts = {"inserted": 0, "updated": 0, "deleted": 0}
+    for tmap in changes.values():
+        for rec in tmap.values():
+            op = rec.get("op")
+            if op == "I":
+                counts["inserted"] += 1
+            elif op == "U":
+                counts["updated"] += 1
+            elif op == "D":
+                counts["deleted"] += 1
+    session["pending_counts"] = counts
+    session["has_pending_updates"] = (counts["inserted"] + counts["updated"] + counts["deleted"]) > 0
+    return counts
+
+
+def format_pending_badge(counts):
+    """Format pending update summary e.g. '~42 / -3 / +1'."""
+    if not counts:
+        return ""
+    parts = []
+    if counts.get("updated"):
+        parts.append(f"~{counts['updated']:,}")
+    if counts.get("deleted"):
+        parts.append(f"-{counts['deleted']:,}")
+    if counts.get("inserted"):
+        parts.append(f"+{counts['inserted']:,}")
+    return " / ".join(parts)
+
+
+def execute_sql_with_tracking(session, query, settings, max_rows_override=None):
+    """Execute single or multi-statement SQL with atomic rollback, bounded result fetch, and lazy DML tracking."""
+    conn = session.get("conn")
+    q_lock = session.get("query_lock")
+    stmts = split_sql_statements(query)
+    if not stmts:
+        return {
+            "headers": [],
+            "rows": [],
+            "was_truncated": False,
+            "has_result_set": False,
+            "is_dml": False,
+            "affected_rows": 0,
+            "verbs": [],
+            "pending_counts": dict(session.get("pending_counts") or {"inserted": 0, "updated": 0, "deleted": 0}),
+        }
+
+    has_mut = any(classify_sql_statement(s) in _MUTATING_SQL_VERBS for s in stmts)
+
+    def _run():
+        if not has_mut and len(stmts) == 1:
+            cursor = conn.cursor()
+            cursor.execute(stmts[0])
+            rows, was_truncated = _fetch_rows_bounded(
+                cursor, settings, query=stmts[0], max_rows_override=max_rows_override
+            )
+            has_rs = cursor.description is not None
+            headers = [desc[0] for desc in cursor.description] if has_rs else []
+            return {
+                "headers": headers,
+                "rows": rows,
+                "was_truncated": was_truncated,
+                "has_result_set": has_rs,
+                "is_dml": False,
+                "affected_rows": 0,
+                "verbs": [],
+                "pending_counts": dict(session.get("pending_counts") or {"inserted": 0, "updated": 0, "deleted": 0}),
+            }
+
+        if not has_mut:
+            last_headers = []
+            last_rows = []
+            last_trunc = False
+            last_has_rs = False
+            for stmt in stmts:
+                cursor = conn.cursor()
+                cursor.execute(stmt)
+                if cursor.description is not None:
+                    last_has_rs = True
+                    last_headers = [desc[0] for desc in cursor.description]
+                    last_rows, last_trunc = _fetch_rows_bounded(
+                        cursor, settings, query=stmt, max_rows_override=max_rows_override
+                    )
+            return {
+                "headers": last_headers,
+                "rows": last_rows,
+                "was_truncated": last_trunc,
+                "has_result_set": last_has_rs,
+                "is_dml": False,
+                "affected_rows": 0,
+                "verbs": [],
+                "pending_counts": dict(session.get("pending_counts") or {"inserted": 0, "updated": 0, "deleted": 0}),
+            }
+
+        _ensure_change_tracking(session)
+        uid = int(session.get("next_update_id", 1))
+        session["next_update_id"] = uid + 1
+
+        last_headers = []
+        last_rows = []
+        last_trunc = False
+        last_has_rs = False
+        total_affected = 0
+        verbs = []
+
+        conn.execute("SAVEPOINT _sil_script;")
+        try:
+            conn.execute(
+                "UPDATE temp._sil_tracking_state SET active = 1, current_update_id = ? WHERE id = 1;",
+                (uid,),
+            )
+            for stmt in stmts:
+                v = classify_sql_statement(stmt)
+                cursor = conn.cursor()
+                cursor.execute(stmt)
+                if cursor.description is not None:
+                    last_has_rs = True
+                    last_headers = [desc[0] for desc in cursor.description]
+                    last_rows, last_trunc = _fetch_rows_bounded(
+                        cursor, settings, query=stmt, max_rows_override=max_rows_override
+                    )
+                else:
+                    last_has_rs = False
+                    last_headers = []
+                    last_rows = []
+                    last_trunc = False
+                if v in ("UPDATE", "DELETE", "INSERT", "REPLACE"):
+                    verbs.append(v)
+                    if cursor.rowcount is not None and cursor.rowcount >= 0:
+                        total_affected += cursor.rowcount
+
+            conn.execute("UPDATE temp._sil_tracking_state SET active = 0 WHERE id = 1;")
+            conn.execute("RELEASE SAVEPOINT _sil_script;")
+            logged_cnt = conn.execute(
+                "SELECT COUNT(*) FROM temp._sil_change_log WHERE update_id = ?;",
+                (uid,),
+            ).fetchone()[0]
+            conn.commit()
+        except Exception:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT _sil_script;")
+                conn.execute("RELEASE SAVEPOINT _sil_script;")
+            except Exception:
+                pass
+            try:
+                conn.execute("UPDATE temp._sil_tracking_state SET active = 0 WHERE id = 1;")
+                conn.execute("DELETE FROM temp._sil_change_log WHERE update_id = ?;", (uid,))
+                conn.commit()
+            except Exception:
+                pass
+            raise
+
+        if logged_cnt > 0:
+            total_affected = max(total_affected, int(logged_cnt))
+            session["update_stack"].append({
+                "id": uid,
+                "sql": query,
+                "rowcount": total_affected,
+                "verbs": verbs,
+            })
+
+        pending_counts = refresh_pending_summary(session)
+        return {
+            "headers": last_headers,
+            "rows": last_rows,
+            "was_truncated": last_trunc,
+            "has_result_set": last_has_rs,
+            "is_dml": True,
+            "affected_rows": total_affected,
+            "verbs": verbs,
+            "pending_counts": pending_counts,
+        }
+
+    if q_lock:
+        with q_lock:
+            return _run()
+    return _run()
+
+
+def _revert_update_id_locked(conn, tables, update_id):
+    """Reverse all logged operations for `update_id` in reverse sequence order (caller holds lock)."""
+    conn.execute("UPDATE temp._sil_tracking_state SET active = 0 WHERE id = 1;")
+    entries = conn.execute(
+        "SELECT tbl, op, row_id, old_vals FROM temp._sil_change_log WHERE update_id = ? ORDER BY seq DESC;",
+        (update_id,),
+    ).fetchall()
+    for tbl, op, row_id, old_raw in entries:
+        cols = tables.get(tbl)
+        if not cols:
+            continue
+        q_tbl = _escape_sql_ident(tbl)
+        if op == "I":
+            conn.execute(f"DELETE FROM {q_tbl} WHERE rowid = ?;", (row_id,))
+        elif op == "D":
+            old_vals = json.loads(old_raw) if old_raw is not None else [None] * len(cols)
+            cols_sql = ", ".join(["rowid"] + [_escape_sql_ident(c) for c in cols])
+            phs = ", ".join(["?"] * (len(cols) + 1))
+            conn.execute(f"INSERT INTO {q_tbl} ({cols_sql}) VALUES ({phs});", [row_id] + list(old_vals))
+        elif op == "U":
+            old_vals = json.loads(old_raw) if old_raw is not None else [None] * len(cols)
+            assigns = ", ".join(f"{_escape_sql_ident(c)} = ?" for c in cols)
+            conn.execute(f"UPDATE {q_tbl} SET {assigns} WHERE rowid = ?;", list(old_vals) + [row_id])
+    conn.execute("DELETE FROM temp._sil_change_log WHERE update_id = ?;", (update_id,))
+
+
+def undo_last_update(session):
+    """Revert the most recent SQL update in `session`, returning info dict or None."""
+    if not session or not session.get("tracking_ready"):
+        return None
+    stack = session.get("update_stack") or []
+    if not stack:
+        return None
+    conn = session.get("conn")
+    q_lock = session.get("query_lock")
+    tables = session.get("tables") or {}
+
+    def _run():
+        entry = stack.pop()
+        _revert_update_id_locked(conn, tables, entry["id"])
+        conn.commit()
+        refresh_pending_summary(session)
+        return entry
+
+    if q_lock:
+        with q_lock:
+            return _run()
+    return _run()
+
+
+def discard_all_updates(session):
+    """Revert all pending SQL updates in `session` back to clean ingested state."""
+    if not session or not session.get("tracking_ready"):
+        return 0
+    stack = session.get("update_stack") or []
+    if not stack:
+        return 0
+    conn = session.get("conn")
+    q_lock = session.get("query_lock")
+    tables = session.get("tables") or {}
+
+    def _run():
+        reverted_batches = len(stack)
+        while stack:
+            entry = stack.pop()
+            _revert_update_id_locked(conn, tables, entry["id"])
+        conn.execute("DELETE FROM temp._sil_change_log;")
+        conn.commit()
+        refresh_pending_summary(session)
+        return reverted_batches
+
+    if q_lock:
+        with q_lock:
+            return _run()
+    return _run()
+
+
+# ==============================================================================
+# Surgical SIL / CSV / TSV Write-Back & Unified Diff Engine
+# ==============================================================================
+
+def _parse_sil_tuple_field_spans(source_text, tuple_start, tuple_end):
+    """Return list of `(val_start, val_end, was_quoted)` for every field inside a single `(...)` tuple."""
+    spans = []
+    i = tuple_start + 1
+    end_limit = tuple_end - 1
+    slot_start = i
+
+    while i <= end_limit:
+        # Walk one slot up to top-level ',' or end_limit ')'
+        in_sq = False
+        in_dq = False
+        was_quoted = False
+        p = slot_start
+        while p < end_limit:
+            ch = source_text[p]
+            if in_sq:
+                if ch == "'":
+                    if p + 1 < end_limit and source_text[p + 1] == "'":
+                        p += 2
+                        continue
+                    in_sq = False
+                p += 1
+            elif in_dq:
+                if ch == '"':
+                    if p + 1 < end_limit and source_text[p + 1] == '"':
+                        p += 2
+                        continue
+                    in_dq = False
+                p += 1
+            else:
+                if ch == "'":
+                    in_sq = True
+                    was_quoted = True
+                    p += 1
+                elif ch == '"':
+                    in_dq = True
+                    p += 1
+                elif ch == ",":
+                    break
+                else:
+                    p += 1
+
+        # Trim outer whitespace around value token inside [slot_start, p)
+        vs = slot_start
+        ve = p
+        while vs < ve and source_text[vs].isspace():
+            vs += 1
+        while ve > vs and source_text[ve - 1].isspace():
+            ve -= 1
+        spans.append((vs, ve, was_quoted))
+
+        if p >= end_limit:
+            break
+        slot_start = p + 1
+        i = slot_start
+
+    return spans
+
+
+def _format_sil_field_value(val, prefer_quoted=False):
+    """Format a Python value as a valid SIL tuple literal."""
+    if val is None:
+        return "NULL"
+    if isinstance(val, bool):
+        return "'1'" if (prefer_quoted and val) else ("'0'" if prefer_quoted else ("1" if val else "0"))
+    if isinstance(val, (int, float)):
+        if prefer_quoted:
+            return "'" + str(val).replace("'", "''") + "'"
+        return str(val)
+    return "'" + str(val).replace("'", "''") + "'"
+
+
+def scan_sil_tables_with_spans(source_text):
+    """Locate each SIL `CREATE VIEW ... VALUES` section and record exact byte spans for every tuple."""
+    tables = {}
+    if not source_text:
+        return tables
+
+    n = len(source_text)
+    view_re = re.compile(
+        r"CREATE\s+VIEW\s+(\w+)\s+AS\s+SELECT\s+([^;]+?)\s+FROM\b",
+        re.IGNORECASE,
+    )
+    values_re = re.compile(r"\bVALUES\b", re.IGNORECASE)
+    directive_line_re = re.compile(r"^[ \t]*(?:@|CREATE\s+VIEW\b)", re.IGNORECASE)
+
+    pos = 0
+    while pos < n:
+        m_view = view_re.search(source_text, pos)
+        if not m_view:
+            break
+        # Ignore matches on `--` or `#` comment lines
+        ls = source_text.rfind("\n", 0, m_view.start()) + 1
+        line_prefix = source_text[ls:m_view.start()].lstrip()
+        if line_prefix.startswith("--") or line_prefix.startswith("#"):
+            nl = source_text.find("\n", m_view.start())
+            pos = (nl + 1) if nl != -1 else n
+            continue
+
+        m_val = values_re.search(source_text, m_view.end())
+        if not m_val:
+            pos = m_view.end()
+            continue
+
+        table_name = m_view.group(1).strip()
+        cols = [c.strip().strip("\"'[]").upper() for c in m_view.group(2).split(",") if c.strip()]
+        col_count = len(cols)
+        col_quoted = [False] * col_count
+        tuples = []
+
+        p = m_val.end()
+        # Advance values_end to right after optional trailing whitespace + newline on VALUES line
+        ve_nl = source_text.find("\n", p)
+        if ve_nl != -1 and source_text[p:ve_nl].strip() == "":
+            values_end = ve_nl + 1
+        else:
+            values_end = p
+
+        in_sq = False
+        in_dq = False
+        depth = 0
+        tuple_start = -1
+        while p < n:
+            ch = source_text[p]
+            if in_sq:
+                if ch == "'":
+                    if p + 1 < n and source_text[p + 1] == "'":
+                        p += 2
+                        continue
+                    in_sq = False
+                p += 1
+                continue
+            if in_dq:
+                if ch == '"':
+                    if p + 1 < n and source_text[p + 1] == '"':
+                        p += 2
+                        continue
+                    in_dq = False
+                p += 1
+                continue
+
+            if depth == 0:
+                if ch.isspace():
+                    p += 1
+                    continue
+                at_line_start = (p == 0 or source_text[p - 1] == "\n")
+                if not at_line_start:
+                    prev_nl = source_text.rfind("\n", 0, p) + 1
+                    at_line_start = source_text[prev_nl:p].strip() == ""
+                if at_line_start and (source_text.startswith("--", p) or source_text.startswith("#", p)):
+                    nl = source_text.find("\n", p)
+                    p = (nl + 1) if nl != -1 else n
+                    continue
+                if at_line_start and directive_line_re.match(source_text[p:p + 64]):
+                    break
+                if ch == ";":
+                    p += 1
+                    break
+                if ch == ")":
+                    # Closing paren of @CREATE(...)
+                    p += 1
+                    continue
+                if ch == "(":
+                    depth = 1
+                    tuple_start = p
+                    p += 1
+                    continue
+                p += 1
+            else:
+                if ch == "'":
+                    in_sq = True
+                elif ch == '"':
+                    in_dq = True
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        tuple_end = p + 1
+                        # Inspect line prefix and trailing comma / semicolon
+                        t_ls = source_text.rfind("\n", 0, tuple_start) + 1
+                        own_line = source_text[t_ls:tuple_start].strip() == ""
+                        indent = source_text[t_ls:tuple_start] if own_line else ""
+                        line_start = t_ls if own_line else tuple_start
+
+                        after = tuple_end
+                        while after < n and source_text[after] in (" ", "\t"):
+                            after += 1
+                        comma_pos = None
+                        semi_pos = None
+                        term_end = tuple_end
+                        if after < n and source_text[after] == ",":
+                            comma_pos = after
+                            term_end = after + 1
+                        elif after < n and source_text[after] == ";":
+                            semi_pos = after
+                            term_end = after + 1
+
+                        # Compute line_end if tuple is on its own line and ends cleanly before \n
+                        line_end = term_end
+                        ends_on_own_line = False
+                        if own_line:
+                            tail_check = term_end
+                            while tail_check < n and source_text[tail_check] in (" ", "\t", "\r"):
+                                tail_check += 1
+                            if tail_check < n and source_text[tail_check] == "\n":
+                                ends_on_own_line = True
+                                line_end = tail_check + 1
+                            elif tail_check == n:
+                                ends_on_own_line = True
+                                line_end = n
+
+                        f_spans = _parse_sil_tuple_field_spans(source_text, tuple_start, tuple_end)
+                        for idx_c, (_, _, is_q) in enumerate(f_spans):
+                            if idx_c < col_count and is_q:
+                                col_quoted[idx_c] = True
+
+                        tuples.append({
+                            "line_start": line_start,
+                            "tuple_start": tuple_start,
+                            "tuple_end": tuple_end,
+                            "comma_pos": comma_pos,
+                            "semi_pos": semi_pos,
+                            "term_end": term_end,
+                            "line_end": line_end,
+                            "own_line": own_line,
+                            "ends_on_own_line": ends_on_own_line,
+                            "indent": indent,
+                            "field_spans": f_spans,
+                        })
+                        p = tuple_end
+                        continue
+                p += 1
+
+        tables[table_name] = {
+            "cols": cols,
+            "col_quoted": col_quoted,
+            "values_end": values_end,
+            "tuples": tuples,
+        }
+        pos = p
+
+    return tables
+
+
+def _values_equal_for_patch(old_val, new_val):
+    if old_val is None and new_val is None:
+        return True
+    if type(old_val) is bool or type(new_val) is bool:
+        return old_val is new_val
+    return old_val == new_val and type(old_val) is type(new_val)
+
+
+def apply_surgical_sil_updates(source_text, table_changes, rowid_order_map=None):
+    """Apply net `{tbl: {rowid: {op, old, new}}}` surgically to SIL text, keeping untouched bytes identical."""
+    if not table_changes:
+        return source_text, []
+
+    scanned = scan_sil_tables_with_spans(source_text)
+    edits = []  # (start, end, replacement)
+    nl_seq = "\r\n" if "\r\n" in source_text else "\n"
+
+    for tbl, row_ops in table_changes.items():
+        info = scanned.get(tbl)
+        if not info:
+            continue
+        tuples = info["tuples"]
+        cols = info["cols"]
+        col_quoted = info["col_quoted"]
+        order_list = (rowid_order_map or {}).get(tbl)
+
+        if order_list is not None:
+            rid_to_idx = {rid: idx for idx, rid in enumerate(order_list)}
+        else:
+            rid_to_idx = None
+
+        def _get_idx(rid):
+            if rid_to_idx is not None:
+                return rid_to_idx.get(rid)
+            return rid - 1
+
+        deleted_idxs = set()
+        inserted_recs = []
+        updated_recs = {}  # idx -> rec
+
+        for rid, rec in sorted(row_ops.items()):
+            op = rec.get("op")
+            if op == "I":
+                inserted_recs.append((rid, rec))
+            elif op == "D":
+                t_idx = _get_idx(rid)
+                if t_idx is not None and 0 <= t_idx < len(tuples):
+                    deleted_idxs.add(t_idx)
+            elif op == "U":
+                t_idx = _get_idx(rid)
+                if t_idx is not None and 0 <= t_idx < len(tuples):
+                    updated_recs[t_idx] = rec
+
+        surviving_idxs = [i for i in range(len(tuples)) if i not in deleted_idxs]
+        last_surviving_idx = surviving_idxs[-1] if surviving_idxs else None
+
+        # 1. Column-level updates on surviving tuples
+        for t_idx, rec in updated_recs.items():
+            if t_idx in deleted_idxs:
+                continue
+            tmeta = tuples[t_idx]
+            f_spans = tmeta["field_spans"]
+            old_vals = rec.get("old") or []
+            new_vals = rec.get("new") or []
+            for c_idx in range(min(len(new_vals), len(f_spans))):
+                ov = old_vals[c_idx] if c_idx < len(old_vals) else None
+                nv = new_vals[c_idx]
+                if not _values_equal_for_patch(ov, nv):
+                    vs, ve, was_q = f_spans[c_idx]
+                    pref_q = was_q or (c_idx < len(col_quoted) and col_quoted[c_idx])
+                    edits.append((vs, ve, _format_sil_field_value(nv, prefer_quoted=pref_q)))
+
+        # 2. Deleted tuples
+        for t_idx in deleted_idxs:
+            tmeta = tuples[t_idx]
+            if tmeta["own_line"] and tmeta["ends_on_own_line"]:
+                edits.append((tmeta["line_start"], tmeta["line_end"], ""))
+            elif t_idx > 0 and tuples[t_idx - 1].get("comma_pos") is not None and t_idx == len(tuples) - 1:
+                edits.append((tuples[t_idx - 1]["comma_pos"], tmeta["tuple_end"], ""))
+            else:
+                edits.append((tmeta["tuple_start"], tmeta["term_end"], ""))
+
+        # If final surviving tuple previously had a comma (because trailing tuple(s) were deleted) AND no inserts follow:
+        if last_surviving_idx is not None and not inserted_recs:
+            last_meta = tuples[last_surviving_idx]
+            if last_meta.get("comma_pos") is not None and last_surviving_idx < len(tuples) - 1:
+                edits.append((last_meta["comma_pos"], last_meta["comma_pos"] + 1, ""))
+
+        # 3. Inserted tuples
+        if inserted_recs:
+            sample_indent = tuples[0]["indent"] if tuples else "  "
+            fmt_rows = []
+            for idx_ins, (_, rec) in enumerate(inserted_recs):
+                vals = rec.get("new") or []
+                parts = []
+                for c_idx in range(len(cols)):
+                    val = vals[c_idx] if c_idx < len(vals) else None
+                    pref_q = c_idx < len(col_quoted) and col_quoted[c_idx]
+                    parts.append(_format_sil_field_value(val, prefer_quoted=pref_q))
+                suffix = "," if idx_ins < len(inserted_recs) - 1 else ""
+                fmt_rows.append(f"{sample_indent}(" + ", ".join(parts) + f"){suffix}")
+
+            if last_surviving_idx is not None:
+                last_meta = tuples[last_surviving_idx]
+                if last_meta.get("comma_pos") is not None:
+                    # Wait: already has comma, insert right after comma line if own line else after comma
+                    insert_pt = last_meta["line_end"] if last_meta["ends_on_own_line"] else (last_meta["comma_pos"] + 1)
+                    prefix_sep = "" if last_meta["ends_on_own_line"] else nl_seq
+                    trailing_nl = nl_seq if last_meta["ends_on_own_line"] else ""
+                    edits.append((insert_pt, insert_pt, prefix_sep + nl_seq.join(fmt_rows) + trailing_nl))
+                else:
+                    # Add comma right after ')' of final surviving tuple, then newline + inserted tuples
+                    edits.append((last_meta["tuple_end"], last_meta["tuple_end"], "," + nl_seq + nl_seq.join(fmt_rows)))
+            else:
+                # Table had 0 surviving tuples; append after values_end
+                edits.append((info["values_end"], info["values_end"], nl_seq.join(fmt_rows) + nl_seq))
+
+    patched = _apply_offset_edits(source_text, edits)
+    hunks = _compute_line_diff_hunks(source_text, patched)
+    return patched, hunks
+
+
+def _apply_offset_edits(text, edits):
+    """Apply non-overlapping `(start, end, replacement)` edits in reverse offset order."""
+    if not edits:
+        return text
+    ordered = sorted(edits, key=lambda e: (e[0], e[1]), reverse=True)
+    parts = []
+    cursor = len(text)
+    for start, end, repl in ordered:
+        if end > cursor:
+            end = cursor
+        if start > end:
+            start = end
+        parts.append(text[end:cursor])
+        parts.append(repl)
+        cursor = start
+    parts.append(text[:cursor])
+    parts.reverse()
+    return "".join(parts)
+
+
+def scan_csv_rows_with_spans(source_text, delimiter=","):
+    """Locate header end offset and exact character spans for each CSV/TSV data row, skipping `#`/`--` comments."""
+    if not source_text:
+        return {"header_end": 0, "rows": []}
+
+    pos = 0
+    header_seen = False
+    header_end = 0
+    rows = []
+
+    raw_lines = source_text.splitlines(True)
+    idx = 0
+    n_lines = len(raw_lines)
+    while idx < n_lines:
+        line = raw_lines[idx]
+        line_start = pos
+        stripped = line.strip()
+
+        if not stripped or stripped.startswith("#") or stripped.startswith("--"):
+            pos += len(line)
+            idx += 1
+            continue
+
+        # Collect multi-line quoted CSV record if quotes are unbalanced
+        buf = [line]
+        pos += len(line)
+        idx += 1
+        quote_cnt = line.count('"')
+        while (quote_cnt % 2 == 1) and idx < n_lines:
+            nxt = raw_lines[idx]
+            buf.append(nxt)
+            quote_cnt += nxt.count('"')
+            pos += len(nxt)
+            idx += 1
+
+        rec_text = "".join(buf)
+        if not header_seen:
+            header_seen = True
+            header_end = pos
+            continue
+
+        nl = ""
+        if rec_text.endswith("\r\n"):
+            nl = "\r\n"
+        elif rec_text.endswith("\n"):
+            nl = "\n"
+
+        rows.append({
+            "start": line_start,
+            "end": pos,
+            "newline": nl,
+            "raw": rec_text,
+        })
+
+    return {"header_end": header_end, "rows": rows}
+
+
+def _format_csv_record(vals, delimiter=","):
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=delimiter, lineterminator="")
+    writer.writerow(["" if v is None else v for v in vals])
+    return buf.getvalue()
+
+
+def apply_surgical_csv_updates(source_text, table_changes, delimiter=",", rowid_order_map=None):
+    """Apply net updates surgically to CSV/TSV text while preserving comment headers and untouched rows."""
+    if not table_changes:
+        return source_text, []
+
+    scanned = scan_csv_rows_with_spans(source_text, delimiter=delimiter)
+    row_metas = scanned["rows"]
+    header_end = scanned["header_end"]
+    nl_seq = "\r\n" if "\r\n" in source_text else "\n"
+    edits = []
+
+    # CSV/TSV sessions contain a single table (e.g. DATA or <name>_SUB)
+    for tbl, row_ops in table_changes.items():
+        order_list = (rowid_order_map or {}).get(tbl)
+        rid_to_idx = {rid: idx for idx, rid in enumerate(order_list)} if order_list is not None else None
+
+        def _get_idx(rid):
+            return rid_to_idx.get(rid) if rid_to_idx is not None else (rid - 1)
+
+        deleted_idxs = set()
+        inserted_recs = []
+        updated_recs = {}
+
+        for rid, rec in sorted(row_ops.items()):
+            op = rec.get("op")
+            if op == "I":
+                inserted_recs.append((rid, rec))
+            elif op == "D":
+                r_idx = _get_idx(rid)
+                if r_idx is not None and 0 <= r_idx < len(row_metas):
+                    deleted_idxs.add(r_idx)
+            elif op == "U":
+                r_idx = _get_idx(rid)
+                if r_idx is not None and 0 <= r_idx < len(row_metas):
+                    updated_recs[r_idx] = rec
+
+        surviving_idxs = [i for i in range(len(row_metas)) if i not in deleted_idxs]
+        last_surviving_idx = surviving_idxs[-1] if surviving_idxs else None
+
+        for r_idx, rec in updated_recs.items():
+            if r_idx in deleted_idxs:
+                continue
+            rmeta = row_metas[r_idx]
+            new_line = _format_csv_record(rec.get("new") or [], delimiter=delimiter) + rmeta["newline"]
+            edits.append((rmeta["start"], rmeta["end"], new_line))
+
+        for r_idx in deleted_idxs:
+            rmeta = row_metas[r_idx]
+            edits.append((rmeta["start"], rmeta["end"], ""))
+
+        if inserted_recs:
+            ins_lines = [_format_csv_record(rec.get("new") or [], delimiter=delimiter) for _, rec in inserted_recs]
+            if last_surviving_idx is not None:
+                last_meta = row_metas[last_surviving_idx]
+                prefix = "" if last_meta["newline"] else nl_seq
+                tail = last_meta["newline"] or nl_seq
+                edits.append((last_meta["end"], last_meta["end"], prefix + nl_seq.join(ins_lines) + tail))
+            else:
+                edits.append((header_end, header_end, nl_seq.join(ins_lines) + nl_seq))
+
+    patched = _apply_offset_edits(source_text, edits)
+    hunks = _compute_line_diff_hunks(source_text, patched)
+    return patched, hunks
+
+
+def _compute_line_diff_hunks(before_text, after_text, max_hunks=500):
+    """Return bounded unified diff hunks `[(line_no_or_hdr, hunk_lines)]` using difflib."""
+    import difflib
+    b_lines = before_text.splitlines()
+    a_lines = after_text.splitlines()
+    diff_lines = list(difflib.unified_diff(b_lines, a_lines, fromfile="Source Buffer", tofile="Updated Buffer", n=2, lineterm=""))
+    if len(diff_lines) > max_hunks * 6:
+        kept = diff_lines[:max_hunks * 6]
+        kept.append(f"... ({len(diff_lines) - len(kept)} additional diff lines truncated for preview) ...")
+        return kept
+    return diff_lines
+
+
+def build_patched_source_text(source_text, session, settings=None):
+    """Compute surgically patched file text, summary counts, and unified diff text for pending updates."""
+    changes = collect_pending_table_changes(session)
+    counts = refresh_pending_summary(session)
+    if not changes:
+        return source_text, counts, ""
+
+    is_sil = bool(session.get("is_sil", True))
+    rowid_order_map = session.get("rowid_order") or {}
+
+    if is_sil:
+        patched, diff_lines = apply_surgical_sil_updates(source_text, changes, rowid_order_map=rowid_order_map)
+    else:
+        src_view = session.get("source_view")
+        tab_name = str(session.get("source_view_name") or "")
+        if not tab_name and src_view and src_view.is_valid():
+            tab_name = src_view.name() or src_view.file_name() or ""
+        first_data = ""
+        for raw_ln in source_text.splitlines():
+            s = raw_ln.strip()
+            if s and not s.startswith("#") and not s.startswith("--"):
+                first_data = raw_ln
+                break
+        if "\t" in first_data and "," not in first_data or "Results.tsv" in tab_name or tab_name.lower().endswith(".tsv"):
+            delim = "\t"
+        else:
+            delim = (settings.get("export_delimiter", ",") if settings else ",") or ","
+        patched, diff_lines = apply_surgical_csv_updates(
+            source_text, changes, delimiter=delim, rowid_order_map=rowid_order_map
+        )
+
+    diff_text = "\n".join(diff_lines) + ("\n" if diff_lines else "")
+    return patched, counts, diff_text
 
 
 def record_query_history(query, async_save=True, store_path=None):
@@ -1074,18 +2290,30 @@ def export_query_results(
     else:
         preferred = settings.get("preferred_csv_syntax", "").strip()
         syntax_candidates = []
-        if preferred:
+        if preferred and fmt != "tsv":
             syntax_candidates.append(preferred)
 
-        syntax_candidates.extend([
-            "Packages/rainbow_csv/pregenerated_grammars/CSV (Rainbow).sublime-syntax",
-            "Packages/Rainbow CSV/CSV (Rainbow).sublime-syntax",
-            "Packages/CSV/CSV.sublime-syntax"
-        ])
+        if fmt == "tsv":
+            syntax_candidates.extend([
+                "Packages/RapscallionSILTools/TSV (Rainbow).sublime-syntax",
+                preferred,
+                "Packages/RapscallionSILTools/CSV (Rainbow).sublime-syntax",
+            ])
+        else:
+            syntax_candidates.extend([
+                "Packages/RapscallionSILTools/CSV (Rainbow).sublime-syntax",
+                "Packages/rainbow_csv/pregenerated_grammars/CSV (Rainbow).sublime-syntax",
+                "Packages/Rainbow CSV/CSV (Rainbow).sublime-syntax",
+                "Packages/CSV/CSV.sublime-syntax",
+            ])
 
         assigned = False
         for candidate in syntax_candidates:
-            if candidate and (sublime.find_resources(candidate.split("/")[-1]) or candidate == preferred):
+            if candidate and (
+                candidate == preferred
+                or candidate.startswith("Packages/RapscallionSILTools/")
+                or sublime.find_resources(candidate.split("/")[-1])
+            ):
                 try:
                     new_view.assign_syntax(candidate)
                     assigned = True
@@ -1095,7 +2323,7 @@ def export_query_results(
 
         if not assigned:
             try:
-                new_view.assign_syntax("scope:text.csv")
+                new_view.assign_syntax("scope:text.tsv" if fmt == "tsv" else "scope:text.csv")
             except Exception:
                 pass
 
@@ -1104,10 +2332,10 @@ def export_query_results(
     return new_view
 
 
-def extract_row_tokens(line_str):
+def extract_row_tokens(line_str, delimiter=None):
     """Extracts raw token strings and their character spans (start, end, text) on a line."""
     lstripped = line_str.lstrip()
-    indent_offset = len(line_str) - len(lstripped)
+    delim = delimiter or ","
 
     if lstripped.startswith('('):
         open_paren = line_str.find('(')
@@ -1160,13 +2388,20 @@ def extract_row_tokens(line_str):
         spans = []
         token_start = 0
         in_quotes = False
-        for i, ch in enumerate(line_str):
+        i = 0
+        length = len(line_str)
+        while i < length:
+            ch = line_str[i]
             if ch == '"':
+                if in_quotes and i + 1 < length and line_str[i + 1] == '"':
+                    i += 2
+                    continue
                 in_quotes = not in_quotes
-            elif ch == ',' and not in_quotes:
+            elif ch == delim and not in_quotes:
                 raw_tok = line_str[token_start:i].strip()
                 spans.append((token_start, i, raw_tok))
                 token_start = i + 1
+            i += 1
         raw_tok = line_str[token_start:].strip()
         spans.append((token_start, len(line_str), raw_tok))
         return spans
@@ -1596,8 +2831,19 @@ def parse_sil_tuples(chunk, expected_col_count):
             yield row
 
 
+def _has_leading_zero_int(val_str):
+    """Return True for multi-digit integer literals with leading zeros like '00123' or '-05'."""
+    if not val_str:
+        return False
+    if val_str[0] == "0" and len(val_str) > 1 and val_str[1].isdigit():
+        return True
+    if val_str.startswith("-0") and len(val_str) > 2 and val_str[2].isdigit():
+        return True
+    return False
+
+
 def infer_column_types(cols, rows, sample_size=100):
-    """Inspects sample rows to infer INTEGER, REAL, or TEXT column types."""
+    """Inspects sample rows to infer INTEGER, REAL, or TEXT column types (preserving leading zeros as TEXT)."""
     sample = rows[:sample_size]
     types = []
     int_re = re.compile(r'^-?\d+$')
@@ -1609,12 +2855,17 @@ def infer_column_types(cols, rows, sample_size=100):
             types.append("TEXT")
             continue
 
-        is_int = all(int_re.match(str(v)) for v in values)
+        str_vals = [str(v).strip() for v in values]
+        if any(_has_leading_zero_int(sv) for sv in str_vals):
+            types.append("TEXT")
+            continue
+
+        is_int = all(int_re.match(sv) for sv in str_vals)
         if is_int:
             types.append("INTEGER")
             continue
 
-        is_real = all(real_re.match(str(v)) or int_re.match(str(v)) for v in values)
+        is_real = all(real_re.match(sv) or int_re.match(sv) for sv in str_vals)
         if is_real:
             types.append("REAL")
             continue
@@ -2451,6 +3702,18 @@ def _render_query_bar_toolbar(window, panel, table_name, status_text="", is_erro
             '<a class="btn-close" href="action:close">✕ Esc</a>',
             '<span class="hint">↑↓ Hist • Ctrl/Shift+Enter NL</span>',
         ]
+        src_id_bar = st.get("source_view_id") or panel.settings().get("sil_source_view_id")
+        bar_sess = st.get("session")
+        if bar_sess is None and src_id_bar is not None:
+            with _CACHE_LOCK:
+                bar_sess = SIL_DB_CACHE.get(src_id_bar)
+        if bar_sess and bar_sess.get("has_pending_updates"):
+            controls.extend([
+                '<a class="btn-act" href="action:preview_updates">[Diff]</a>',
+                '<a class="btn-run" href="action:apply_updates">[Apply]</a>',
+                '<a class="btn-toggle" href="action:export_updated">[Export Copy]</a>',
+                '<a class="btn-close" href="action:undo_update">[Undo]</a>',
+            ])
         if status_html:
             controls.append(status_html)
         controls_html = sep.join(controls)
@@ -2534,6 +3797,14 @@ def _render_query_bar_toolbar(window, panel, table_name, status_text="", is_erro
                 panel.run_command("sil_toggle_reuse_results_tab")
                 if window and window.is_valid():
                     window.focus_view(panel)
+            elif href == "action:preview_updates" and panel.is_valid():
+                panel.run_command("sil_preview_updates")
+            elif href == "action:apply_updates" and panel.is_valid():
+                panel.run_command("sil_apply_updates")
+            elif href == "action:export_updated" and panel.is_valid():
+                panel.run_command("sil_export_updated_copy")
+            elif href == "action:undo_update" and panel.is_valid():
+                panel.run_command("sil_undo_last_update")
             elif href == "action:close" and window and window.is_valid():
                 window.run_command("hide_panel", {"cancel": True})
         except Exception as nav_err:
@@ -2593,6 +3864,39 @@ class SilExecuteQueryBarCommand(sublime_plugin.TextCommand):
         state["draft_query"] = query
 
         settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        if settings.get("confirm_unfiltered_updates", True):
+            unfilt = is_unfiltered_dml(query)
+            if unfilt:
+                ok = sublime.ok_cancel_dialog(
+                    f"This {unfilt} statement has no top-level WHERE clause and will modify ALL rows in the table.\n\nProceed?",
+                    f"Run {unfilt}",
+                )
+                if not ok:
+                    return
+
+        src_view_chk = _find_view_by_id(source_id)
+        cached_chk = state.get("session")
+        if cached_chk is None and source_id is not None:
+            with _CACHE_LOCK:
+                cached_chk = SIL_DB_CACHE.get(source_id)
+        if (
+            cached_chk
+            and cached_chk.get("has_pending_updates")
+            and src_view_chk
+            and src_view_chk.is_valid()
+            and (
+                cached_chk.get("change_count") != src_view_chk.change_count()
+                or cached_chk.get("disk_sig") != _get_view_disk_sig(src_view_chk)
+            )
+        ):
+            ok_reingest = sublime.ok_cancel_dialog(
+                "The source buffer was edited manually while SQL updates are pending in cache.\n\n"
+                "Re-ingest from the source buffer and discard pending SQL updates?",
+                "Re-ingest & Discard",
+            )
+            if not ok_reingest:
+                return
+
         progress = SilProgressIndicator(panel, "Executing SQL")
         progress.start()
 
@@ -2695,13 +3999,11 @@ class SilExecuteQueryBarCommand(sublime_plugin.TextCommand):
 
             start_time = time.time()
             try:
-                headers, rows, was_truncated = _execute_bounded_query(
-                    conn,
-                    q_lock,
+                exec_res = execute_sql_with_tracking(
+                    sess,
                     query,
                     settings,
                     max_rows_override=max_rows_override,
-                    commit_mutating=True,
                 )
             finally:
                 state["running"] = False
@@ -2709,21 +4011,52 @@ class SilExecuteQueryBarCommand(sublime_plugin.TextCommand):
 
             elapsed = round((time.time() - start_time) * 1000, 1)
             keep_open = bool(settings.get("keep_query_panel_open", True))
+            headers = exec_res["headers"]
+            rows = exec_res["rows"]
+            was_truncated = exec_res["was_truncated"]
+            has_rs = exec_res["has_result_set"]
+            is_dml = exec_res["is_dml"]
+            affected_rows = exec_res["affected_rows"]
+            pending_counts = exec_res["pending_counts"]
+            verbs = exec_res["verbs"]
 
             def _on_success():
                 progress.stop()
                 if not window.is_valid():
                     release_session(sess)
                     return
-                export_query_results(
-                    window, table_name, headers, rows, elapsed,
-                    query=query, source_view_id=source_id, truncated=was_truncated,
-                )
-                trunc_msg = f" (Truncated at {len(rows):,})" if was_truncated else ""
-                status_text = f"✓ {len(rows):,} row(s) in {elapsed} ms{trunc_msg}"
+                if has_rs:
+                    export_query_results(
+                        window, table_name, headers, rows, elapsed,
+                        query=query, source_view_id=source_id, truncated=was_truncated,
+                    )
+                    trunc_msg = f" (Truncated at {len(rows):,})" if was_truncated else ""
+                    dml_msg = f" | Updated {affected_rows:,} row(s)" if is_dml and affected_rows else ""
+                    status_text = f"✓ {len(rows):,} row(s) in {elapsed} ms{trunc_msg}{dml_msg}"
+                elif is_dml:
+                    verb_lbl = _format_dml_action_label(verbs)
+                    p_str = format_pending_badge(pending_counts)
+                    status_text = f"✓ {verb_lbl} {affected_rows:,} row(s) in {elapsed} ms"
+                    if p_str:
+                        status_text += f" | Pending: {p_str}"
+                else:
+                    status_text = f"✓ Completed in {elapsed} ms"
+
                 state["last_status"] = status_text
                 state["is_error"] = False
                 state["was_truncated"] = bool(was_truncated)
+                if source_view and source_view.is_valid():
+                    update_cache_status_indicator(source_view, settings)
+
+                apply_mode = str(settings.get("update_apply_mode", "staged") or "staged").strip().lower()
+                if is_dml and affected_rows > 0 and source_view and source_view.is_valid():
+                    if apply_mode == "auto_apply":
+                        source_view.run_command("sil_apply_updates", {"quiet": True})
+                        status_text = f"✓ {verb_lbl if not has_rs else 'Updated'} {affected_rows:,} row(s) & applied to source"
+                        state["last_status"] = status_text
+                    elif apply_mode == "new_tab":
+                        source_view.run_command("sil_export_updated_copy")
+
                 if keep_open:
                     _render_query_bar_toolbar(
                         window,
@@ -3154,9 +4487,10 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
         if get_header_fields:
             headers = get_header_fields(view, pt)
 
+        csv_delim = detect_csv_delimiter(view) if detect_csv_delimiter else ","
         csv_header_reg = None
         if not headers:
-            # Check if CSV (skip leading # / -- comment lines)
+            # Check if CSV / TSV (skip leading # / -- comment lines)
             pt_scan = 0
             max_scan = min(view.size(), 16384)
             while pt_scan < max_scan:
@@ -3165,7 +4499,7 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
                 s_txt = l_txt.strip()
                 if s_txt and not s_txt.startswith("#") and not s_txt.startswith("--"):
                     try:
-                        reader = csv.reader([l_txt])
+                        reader = csv.reader([l_txt], delimiter=csv_delim)
                         row = next(reader, None)
                         if row and len(row) > 1:
                             headers = [c.strip() for c in row if c.strip()]
@@ -3193,7 +4527,7 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
         cur_line_text = view.substr(cur_line)
         cur_stripped = cur_line_text.strip()
         is_comment_line = cur_stripped.startswith("#") or cur_stripped.startswith("--")
-        spans = [] if is_comment_line else extract_row_tokens(cur_line_text)
+        spans = [] if is_comment_line else extract_row_tokens(cur_line_text, delimiter=csv_delim)
 
         target_line = cur_line
         if not spans or (not cur_line_text.lstrip().startswith('(') and len(spans) <= 1) or (csv_header_reg and cur_line.begin() == csv_header_reg.begin()):
@@ -3201,7 +4535,7 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
             first_data = view.find(r'^\s*\(', 0)
             if first_data:
                 target_line = view.line(first_data.begin())
-                spans = extract_row_tokens(view.substr(target_line))
+                spans = extract_row_tokens(view.substr(target_line), delimiter=csv_delim)
             elif csv_header_reg and csv_header_reg.end() < view.size():
                 # First non-comment row after CSV header
                 pt_data = csv_header_reg.end() + 1
@@ -3210,12 +4544,12 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
                     d_txt = view.substr(d_reg).strip()
                     if d_txt and not d_txt.startswith("#") and not d_txt.startswith("--"):
                         target_line = d_reg
-                        spans = extract_row_tokens(view.substr(target_line))
+                        spans = extract_row_tokens(view.substr(target_line), delimiter=csv_delim)
                         break
                     pt_data = d_reg.end() + 1
             elif view.line(0).end() < view.size():
                 target_line = view.line(view.text_point(1, 0))
-                spans = extract_row_tokens(view.substr(target_line))
+                spans = extract_row_tokens(view.substr(target_line), delimiter=csv_delim)
 
         # 3. Build quick panel list
         items = []
@@ -3232,7 +4566,7 @@ class SilGotoColumnCommand(sublime_plugin.TextCommand):
 
             col_name = headers[idx]
             line_str = view.substr(target_line)
-            line_spans = extract_row_tokens(line_str)
+            line_spans = extract_row_tokens(line_str, delimiter=csv_delim)
 
             if line_spans and idx < len(line_spans):
                 start_offset, end_offset, tok_text = line_spans[idx]
@@ -3548,7 +4882,36 @@ class SilExecuteScratchpadCommand(sublime_plugin.TextCommand):
             sublime.status_message("Rapscallion Tools: SIL - Scratchpad query is empty.")
             return
 
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        if settings.get("confirm_unfiltered_updates", True):
+            unfilt = is_unfiltered_dml(query)
+            if unfilt:
+                ok = sublime.ok_cancel_dialog(
+                    f"This {unfilt} statement has no top-level WHERE clause and will modify ALL rows in the table.\n\nProceed?",
+                    f"Run {unfilt}",
+                )
+                if not ok:
+                    return
+
+        src_view_chk = _find_view_by_id(source_id)
         session = SCRATCHPAD_SESSIONS.get(source_id)
+        if (
+            session
+            and session.get("has_pending_updates")
+            and src_view_chk
+            and src_view_chk.is_valid()
+            and (
+                session.get("change_count") != src_view_chk.change_count()
+                or session.get("disk_sig") != _get_view_disk_sig(src_view_chk)
+            )
+        ):
+            ok_reingest = sublime.ok_cancel_dialog(
+                "The source buffer was edited manually while SQL updates are pending in cache.\n\n"
+                "Re-ingest from the source buffer and discard pending SQL updates?",
+                "Re-ingest & Discard",
+            )
+            if not ok_reingest:
+                return
 
         progress = SilProgressIndicator(view, "Executing SQL")
         progress.start()
@@ -3569,41 +4932,63 @@ class SilExecuteScratchpadCommand(sublime_plugin.TextCommand):
                     sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Source SIL/CSV file closed."), 0)
                     return
 
-                settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
                 cur_session, _ = acquire_or_ingest_session(source_view, settings, progress)
                 if not cur_session or not cur_session.get("conn"):
                     release_session(cur_session)
                     sublime.set_timeout(lambda: progress.stop("Rapscallion Tools: SIL - Re-ingestion failed."), 0)
                     return
 
-                conn = cur_session["conn"]
-                q_lock = cur_session.get("query_lock")
-
                 record_query_history(query)
                 SilSqliteQueryCommand.last_query = query
                 SilSqliteQueryCommand.last_table = table_name
 
                 start_time = time.time()
-                headers, rows, was_truncated = _execute_bounded_query(
-                    conn,
-                    q_lock,
+                exec_res = execute_sql_with_tracking(
+                    cur_session,
                     query,
                     settings,
                     max_rows_override=max_rows_override,
-                    commit_mutating=True,
                 )
 
                 release_session(cur_session)
                 elapsed = round((time.time() - start_time) * 1000, 1)
+                headers = exec_res["headers"]
+                rows = exec_res["rows"]
+                was_truncated = exec_res["was_truncated"]
+                has_rs = exec_res["has_result_set"]
+                is_dml = exec_res["is_dml"]
+                affected_rows = exec_res["affected_rows"]
+                pending_counts = exec_res["pending_counts"]
+                verbs = exec_res["verbs"]
 
-                sublime.set_timeout(lambda: progress.stop(), 0)
-                sublime.set_timeout(
-                    lambda: export_query_results(
-                        window, table_name, headers, rows, elapsed,
-                        query=query, source_view_id=source_id, truncated=was_truncated,
-                    ),
-                    0
-                )
+                def _finish_scratch():
+                    progress.stop()
+                    if has_rs:
+                        export_query_results(
+                            window, table_name, headers, rows, elapsed,
+                            query=query, source_view_id=source_id, truncated=was_truncated,
+                        )
+                    elif is_dml:
+                        verb_lbl = _format_dml_action_label(verbs)
+                        p_str = format_pending_badge(pending_counts)
+                        msg = f"Rapscallion Tools: SIL - {verb_lbl} {affected_rows:,} row(s) in {elapsed} ms"
+                        if p_str:
+                            msg += f" | Pending: {p_str} (Apply via Ctrl+Alt+I, W)"
+                        sublime.status_message(msg)
+
+                    if source_view and source_view.is_valid():
+                        update_cache_status_indicator(source_view, settings)
+
+                    apply_mode = str(settings.get("update_apply_mode", "staged") or "staged").strip().lower()
+                    if is_dml and affected_rows > 0 and source_view and source_view.is_valid():
+                        if apply_mode == "auto_apply":
+                            source_view.run_command("sil_apply_updates", {"quiet": True})
+                        elif apply_mode == "new_tab":
+                            source_view.run_command("sil_export_updated_copy")
+
+                    _refresh_active_query_bar_toolbar(source_view)
+
+                sublime.set_timeout(_finish_scratch, 0)
             except SilIngestionCancelled:
                 release_session(cur_session)
                 sublime.set_timeout(
@@ -4651,3 +6036,282 @@ class SilClearCacheCommand(sublime_plugin.TextCommand):
         else:
             clear_all_sessions()
             sublime.status_message("Rapscallion Tools: SIL - Cleared all cached SQLite sessions.")
+
+
+# ==============================================================================
+# Pending SQL Updates: Diff Preview, Surgical Apply, Export Copy, Undo & Discard
+# ==============================================================================
+
+def _format_dml_action_label(verbs):
+    if not verbs:
+        return "Updated"
+    last_v = verbs[-1]
+    if last_v == "DELETE":
+        return "Deleted"
+    if last_v in ("INSERT", "REPLACE"):
+        return "Inserted"
+    return "Updated"
+
+
+def _find_view_by_id(view_id):
+    if view_id is None:
+        return None
+    for w in sublime.windows():
+        for v in w.views():
+            if v.id() == view_id and v.is_valid():
+                return v
+    return None
+
+
+def _resolve_session_and_source(view):
+    """Resolve `(session, source_view, window)` from a SIL/CSV view, Query Bar, or Scratchpad."""
+    window = view.window() if view else sublime.active_window()
+    cand_ids = []
+    if view and view.is_valid():
+        src_id = view.settings().get("sil_source_view_id")
+        if src_id is not None:
+            cand_ids.append(src_id)
+        cand_ids.append(view.id())
+    if window:
+        qstate = QUERY_BAR_STATE.get(window.id())
+        if qstate and qstate.get("source_view_id") is not None:
+            cand_ids.append(qstate.get("source_view_id"))
+
+    with _CACHE_LOCK:
+        for vid in cand_ids:
+            sess = SIL_DB_CACHE.get(vid)
+            if sess and _is_conn_alive(sess.get("conn")):
+                src_view = sess.get("source_view")
+                if not src_view or not src_view.is_valid():
+                    src_view = _find_view_by_id(vid)
+                return sess, src_view, window
+
+    if window:
+        qstate = QUERY_BAR_STATE.get(window.id())
+        if qstate and qstate.get("session") and _is_conn_alive(qstate["session"].get("conn")):
+            sess = qstate["session"]
+            src_view = _find_view_by_id(qstate.get("source_view_id")) or sess.get("source_view")
+            return sess, src_view, window
+
+    return None, None, window
+
+
+def _sync_after_mutation_change(session, source_view, window, status_msg=None):
+    """Refresh status bar badge and Query Bar toolbar after Undo/Discard/Apply."""
+    settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+    if source_view and source_view.is_valid():
+        update_cache_status_indicator(source_view, settings)
+    if window:
+        qstate = QUERY_BAR_STATE.get(window.id())
+        panel = window.find_output_panel(QUERY_BAR_PANEL_NAME)
+        if panel and panel.is_valid():
+            tbl = (qstate or {}).get("table_name") or (session or {}).get("table_name", "DATA")
+            p_str = format_pending_badge((session or {}).get("pending_counts") or {})
+            if status_msg:
+                st_txt = status_msg
+            elif p_str:
+                st_txt = f"Pending: {p_str}"
+            else:
+                st_txt = "No pending updates"
+            if qstate is not None:
+                qstate["last_status"] = st_txt
+                qstate["is_error"] = False
+            _render_query_bar_toolbar(window, panel, tbl, status_text=st_txt, is_error=False)
+    if status_msg:
+        sublime.status_message(status_msg)
+
+
+class SilPreviewUpdatesCommand(sublime_plugin.TextCommand):
+    """Open a unified diff view showing pending in-cache SQL updates vs the source buffer."""
+
+    def is_visible(self):
+        sess, _, _ = _resolve_session_and_source(self.view)
+        return bool(sess and sess.get("has_pending_updates"))
+
+    def is_enabled(self):
+        return self.is_visible()
+
+    def run(self, edit):
+        sess, src_view, window = _resolve_session_and_source(self.view)
+        if not sess or not sess.get("has_pending_updates") or not src_view or not src_view.is_valid():
+            sublime.status_message("Rapscallion Tools: SIL - No pending SQL updates to preview.")
+            return
+        window = window or sublime.active_window()
+        if not window:
+            return
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        src_text = src_view.substr(sublime.Region(0, src_view.size()))
+        _, counts, diff_text = build_patched_source_text(src_text, sess, settings)
+        if not diff_text:
+            sublime.status_message("Rapscallion Tools: SIL - No text changes detected.")
+            return
+
+        p_str = format_pending_badge(counts)
+        header = (
+            f"# Rapscallion SIL Pending Updates Diff ({p_str})\n"
+            f"# Apply with Ctrl+Alt+I, W | Undo with Ctrl+Alt+I, U\n\n"
+        )
+        diff_view = window.new_file()
+        diff_view.set_scratch(True)
+        diff_view.set_name(f"SIL Updates Diff ({p_str})")
+        try:
+            diff_view.assign_syntax("Packages/Diff/Diff.sublime-syntax")
+        except Exception:
+            pass
+        diff_view.run_command("append", {"characters": header + diff_text})
+        diff_view.set_read_only(True)
+        diff_view.sel().clear()
+        diff_view.sel().add(sublime.Region(0, 0))
+
+
+class SilApplyUpdatesCommand(sublime_plugin.TextCommand):
+    """Surgically apply pending cached SQL updates back into the open SIL/CSV/TSV source buffer."""
+
+    def is_visible(self):
+        sess, _, _ = _resolve_session_and_source(self.view)
+        return bool(sess and sess.get("has_pending_updates"))
+
+    def is_enabled(self):
+        return self.is_visible()
+
+    def run(self, edit, quiet=False):
+        sess, src_view, window = _resolve_session_and_source(self.view)
+        if not sess or not sess.get("has_pending_updates") or not src_view or not src_view.is_valid():
+            if not quiet:
+                sublime.status_message("Rapscallion Tools: SIL - No pending SQL updates to apply.")
+            return
+        window = window or src_view.window() or sublime.active_window()
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        src_text = src_view.substr(sublime.Region(0, src_view.size()))
+        patched, counts, _ = build_patched_source_text(src_text, sess, settings)
+
+        if patched != src_text:
+            src_view.run_command("sil_replace_buffer_content", {"content": patched, "scroll_to_top": False})
+
+        conn = sess.get("conn")
+        q_lock = sess.get("query_lock")
+        tables = sess.get("tables") or {}
+
+        def _reset_session():
+            new_order = {}
+            for tbl in tables:
+                rows = conn.execute(f"SELECT rowid FROM {_escape_sql_ident(tbl)} ORDER BY rowid;").fetchall()
+                new_order[tbl] = [r[0] for r in rows]
+            sess["rowid_order"] = new_order
+            if sess.get("tracking_ready"):
+                conn.execute("DELETE FROM temp._sil_change_log;")
+                conn.commit()
+            sess["update_stack"] = []
+            refresh_pending_summary(sess)
+            sess["change_count"] = src_view.change_count()
+            sess["disk_sig"] = _get_view_disk_sig(src_view)
+            # Recompute total row count in cache
+            total_r = 0
+            for tbl in tables:
+                total_r += len(new_order.get(tbl) or [])
+            sess["total_rows"] = total_r
+
+        if q_lock:
+            with q_lock:
+                _reset_session()
+        else:
+            _reset_session()
+
+        p_str = format_pending_badge(counts)
+        msg = f"Rapscallion Tools: SIL - Applied SQL updates ({p_str}) to source buffer."
+        _sync_after_mutation_change(sess, src_view, window, status_msg=None if quiet else msg)
+
+
+class SilExportUpdatedCopyCommand(sublime_plugin.TextCommand):
+    """Export pending cached SQL updates into a new scratch tab without modifying the source buffer."""
+
+    def is_visible(self):
+        sess, _, _ = _resolve_session_and_source(self.view)
+        return bool(sess and sess.get("has_pending_updates"))
+
+    def is_enabled(self):
+        return self.is_visible()
+
+    def run(self, edit):
+        sess, src_view, window = _resolve_session_and_source(self.view)
+        if not sess or not sess.get("has_pending_updates") or not src_view or not src_view.is_valid():
+            sublime.status_message("Rapscallion Tools: SIL - No pending SQL updates to export.")
+            return
+        window = window or src_view.window() or sublime.active_window()
+        if not window:
+            return
+        settings = sublime.load_settings("RapscallionSILTools.sublime-settings")
+        src_text = src_view.substr(sublime.Region(0, src_view.size()))
+        patched, counts, _ = build_patched_source_text(src_text, sess, settings)
+
+        src_name = os.path.basename(src_view.file_name()) if src_view.file_name() else (src_view.name() or "Updated")
+        stem, ext = os.path.splitext(src_name)
+        if not ext:
+            ext = ".sil" if sess.get("is_sil") else ".csv"
+        out_view = window.new_file()
+        out_view.set_scratch(True)
+        out_view.set_name(f"{stem}_updated{ext}")
+        try:
+            syn = src_view.settings().get("syntax")
+            if syn:
+                out_view.assign_syntax(syn)
+        except Exception:
+            pass
+        out_view.run_command("append", {"characters": patched})
+        out_view.sel().clear()
+        out_view.sel().add(sublime.Region(0, 0))
+        out_view.set_viewport_position((0, 0), False)
+        p_str = format_pending_badge(counts)
+        sublime.status_message(f"Rapscallion Tools: SIL - Exported updated copy ({p_str}) to new tab.")
+
+
+class SilUndoLastUpdateCommand(sublime_plugin.TextCommand):
+    """Undo the most recent in-cache SQL update before applying to the source file."""
+
+    def is_visible(self):
+        sess, _, _ = _resolve_session_and_source(self.view)
+        return bool(sess and (sess.get("update_stack") or []))
+
+    def is_enabled(self):
+        return self.is_visible()
+
+    def run(self, edit):
+        sess, src_view, window = _resolve_session_and_source(self.view)
+        if not sess:
+            sublime.status_message("Rapscallion Tools: SIL - No active SQLite cache session.")
+            return
+        reverted = undo_last_update(sess)
+        if not reverted:
+            sublime.status_message("Rapscallion Tools: SIL - Nothing to undo in SQLite cache.")
+            return
+        p_str = format_pending_badge(sess.get("pending_counts") or {})
+        tail = f"Pending: {p_str}" if p_str else "No pending updates"
+        msg = f"↶ Undid SQL update ({reverted.get('rowcount', 0)} row(s)) | {tail}"
+        _sync_after_mutation_change(sess, src_view, window, status_msg=msg)
+
+
+class SilDiscardUpdatesCommand(sublime_plugin.TextCommand):
+    """Discard all pending in-cache SQL updates and restore clean source rows in SQLite."""
+
+    def is_visible(self):
+        sess, _, _ = _resolve_session_and_source(self.view)
+        return bool(sess and sess.get("has_pending_updates"))
+
+    def is_enabled(self):
+        return self.is_visible()
+
+    def run(self, edit, skip_confirm=False):
+        sess, src_view, window = _resolve_session_and_source(self.view)
+        if not sess or not sess.get("has_pending_updates"):
+            sublime.status_message("Rapscallion Tools: SIL - No pending SQL updates to discard.")
+            return
+        if not skip_confirm:
+            ok = sublime.ok_cancel_dialog(
+                "Discard all pending in-cache SQL updates and restore clean table state?",
+                "Discard Updates",
+            )
+            if not ok:
+                return
+        cnt = discard_all_updates(sess)
+        msg = f"Discarded {cnt} pending SQL update batch(es)."
+        _sync_after_mutation_change(sess, src_view, window, status_msg=msg)

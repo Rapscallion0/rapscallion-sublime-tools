@@ -1,0 +1,243 @@
+%YAML 1.2
+---
+name: CSV (Rainbow)
+file_extensions:
+  - csv
+scope: text.rainbow.csv
+
+contexts:
+  main:
+    - match: '^[ \t]*(?:#|--).*$'
+      scope: comment.line
+    - match: '^(?=[^\r\n])'
+      push: col1
+
+  col1:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col2
+    - match: '$'
+      pop: true
+    - include: field_1
+
+  col2:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col3
+    - match: '$'
+      pop: true
+    - include: field_2
+
+  col3:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col4
+    - match: '$'
+      pop: true
+    - include: field_3
+
+  col4:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col5
+    - match: '$'
+      pop: true
+    - include: field_4
+
+  col5:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col6
+    - match: '$'
+      pop: true
+    - include: field_5
+
+  col6:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col7
+    - match: '$'
+      pop: true
+    - include: field_6
+
+  col7:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col8
+    - match: '$'
+      pop: true
+    - include: field_7
+
+  col8:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col9
+    - match: '$'
+      pop: true
+    - include: field_8
+
+  col9:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col10
+    - match: '$'
+      pop: true
+    - include: field_9
+
+  col10:
+    - match: ','
+      scope: punctuation.separator.sequence
+      set: col1
+    - match: '$'
+      pop: true
+    - include: field_10
+
+  field_1:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow1.csv markup.rainbow1 markup.deleted.csv
+      push: q_field_1
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow1.csv markup.rainbow1 markup.deleted.csv
+
+  q_field_1:
+    - meta_scope: markup.rainbow1.csv markup.rainbow1 markup.deleted.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_2:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow2.csv markup.rainbow2 constant.numeric.csv
+      push: q_field_2
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow2.csv markup.rainbow2 constant.numeric.csv
+
+  q_field_2:
+    - meta_scope: markup.rainbow2.csv markup.rainbow2 constant.numeric.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_3:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow3.csv markup.rainbow3 markup.inserted.csv string.quoted.double.csv
+      push: q_field_3
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow3.csv markup.rainbow3 markup.inserted.csv string.quoted.double.csv
+
+  q_field_3:
+    - meta_scope: markup.rainbow3.csv markup.rainbow3 markup.inserted.csv string.quoted.double.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_4:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow4.csv markup.rainbow4 entity.name.function.csv
+      push: q_field_4
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow4.csv markup.rainbow4 entity.name.function.csv
+
+  q_field_4:
+    - meta_scope: markup.rainbow4.csv markup.rainbow4 entity.name.function.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_5:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow5.csv markup.rainbow5 keyword.control.csv
+      push: q_field_5
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow5.csv markup.rainbow5 keyword.control.csv
+
+  q_field_5:
+    - meta_scope: markup.rainbow5.csv markup.rainbow5 keyword.control.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_6:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow6.csv markup.rainbow6 variable.parameter.csv
+      push: q_field_6
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow6.csv markup.rainbow6 variable.parameter.csv
+
+  q_field_6:
+    - meta_scope: markup.rainbow6.csv markup.rainbow6 variable.parameter.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_7:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow7.csv markup.rainbow7 support.type.csv
+      push: q_field_7
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow7.csv markup.rainbow7 support.type.csv
+
+  q_field_7:
+    - meta_scope: markup.rainbow7.csv markup.rainbow7 support.type.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_8:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow8.csv markup.rainbow8 entity.other.attribute-name.csv
+      push: q_field_8
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow8.csv markup.rainbow8 entity.other.attribute-name.csv
+
+  q_field_8:
+    - meta_scope: markup.rainbow8.csv markup.rainbow8 entity.other.attribute-name.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_9:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow9.csv markup.rainbow9 string.quoted.single.csv
+      push: q_field_9
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow9.csv markup.rainbow9 string.quoted.single.csv
+
+  q_field_9:
+    - meta_scope: markup.rainbow9.csv markup.rainbow9 string.quoted.single.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true
+
+  field_10:
+    - match: '"'
+      scope: punctuation.definition.string.begin.csv markup.rainbow10.csv markup.rainbow10 punctuation.section.csv
+      push: q_field_10
+    - match: '[^,"\r\n]+'
+      scope: markup.rainbow10.csv markup.rainbow10 punctuation.section.csv
+
+  q_field_10:
+    - meta_scope: markup.rainbow10.csv markup.rainbow10 punctuation.section.csv
+    - match: '""'
+      scope: constant.character.escape.csv
+    - match: '"'
+      scope: punctuation.definition.string.end.csv
+      pop: true

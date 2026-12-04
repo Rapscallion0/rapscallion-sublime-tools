@@ -20,11 +20,31 @@
         "command": "ewic_analyze_transaction_by_id"
     },
     {
+        "caption": "Raps: WIC - Audit Transaction at Cursor",
+        "command": "ewic_audit_transaction_at_cursor"
+    },
+    {
         "caption": "Raps: WIC - Audit All Transactions in Log",
         "command": "ewic_audit_log"
     },
     {
-        "caption": "Raps: WIC - Jump to Transaction…",
+        "caption": "Raps: WIC - Audit Transaction Order (Log Trace)",
+        "command": "ewic_audit_transaction_order"
+    },
+    {
+        "caption": "Raps: WIC - Batch Audit Log Folder…",
+        "command": "ewic_batch_folder_audit"
+    },
+    {
+        "caption": "Raps: WIC - Diff Two TLV Snapshots",
+        "command": "ewic_diff_tlv_balances"
+    },
+    {
+        "caption": "Raps: WIC - Toggle Log Gutter Highlights",
+        "command": "ewic_toggle_log_highlights"
+    },
+    {
+        "caption": "Raps: WIC - Jump to Transaction in Log…",
         "command": "ewic_jump_to_transaction"
     },
     {
@@ -36,11 +56,27 @@
         "command": "ewic_load_apl_file"
     },
     {
+        "caption": "Raps: WIC - Search Loaded APL Catalog…",
+        "command": "ewic_search_apl"
+    },
+    {
         "caption": "Raps: WIC - View Report in Browser",
         "command": "ewic_view_report_in_browser"
     },
     {
-        "caption": "Raps: WIC - Export Audit (CSV / JSON)…",
+        "caption": "Raps: WIC - Filter Current Audit Report…",
+        "command": "ewic_filter_report"
+    },
+    {
+        "caption": "Raps: WIC - Toggle Report Split-Pane Sync",
+        "command": "ewic_toggle_report_sync"
+    },
+    {
+        "caption": "Raps: WIC - Toggle Report Inline Action Lenses",
+        "command": "ewic_toggle_report_phantoms"
+    },
+    {
+        "caption": "Raps: WIC - Export Report (CSV / JSON / HTML / MD)…",
         "command": "ewic_export_report"
     },
     {

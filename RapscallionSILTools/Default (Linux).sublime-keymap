@@ -125,6 +125,24 @@
         "command": "sil_query_presets"
     },
 
+    // Apply Pending SQL Updates to Source: Ctrl+Alt+I, W
+    {
+        "keys": ["ctrl+alt+i", "w"],
+        "command": "sil_apply_updates"
+    },
+
+    // Preview Pending SQL Updates Diff: Ctrl+Alt+I, V
+    {
+        "keys": ["ctrl+alt+i", "v"],
+        "command": "sil_preview_updates"
+    },
+
+    // Undo Last SQL Update: Ctrl+Alt+I, U
+    {
+        "keys": ["ctrl+alt+i", "u"],
+        "command": "sil_undo_last_update"
+    },
+
     // Toggle Result Format (CSV / Markdown): Ctrl+Alt+I, R
     {
         "keys": ["ctrl+alt+i", "r"],

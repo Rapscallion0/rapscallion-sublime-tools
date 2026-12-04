@@ -9,6 +9,25 @@ import os
 from typing import Dict, Any, Optional, List, Tuple
 from .usda_fallback import resolve_category
 
+_SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+}
+
+
+def _format_apl_date(raw: str) -> str:
+    val = raw.strip()
+    if len(val) == 8 and val.isdigit():
+        return f"{val[0:4]}-{val[4:6]}-{val[6:8]}"
+    return val
+
 
 class APLDatabase:
     """In-memory index for a single parsed APL file."""
@@ -17,8 +36,13 @@ class APLDatabase:
         self.file_path = file_path
         self.file_name = os.path.basename(file_path)
         self.agency_code: str = ""
+        self.state_code: str = ""
         self.effective_date: str = ""
         self.unique_upc_count: int = 0
+        self.mtime: float = 0.0
+
+        # Ordered unique D4 items for interactive search
+        self.unique_items: List[Dict[str, Any]] = []
 
         # UPC Lookups: key -> dict of item attributes
         self.upc_map: Dict[str, Dict[str, Any]] = {}
@@ -28,10 +52,24 @@ class APLDatabase:
 
         self._parse()
 
+    def is_stale(self) -> bool:
+        """Return True if the backing APL file has been modified on disk since parsing."""
+        try:
+            if not self.file_path or not os.path.isfile(self.file_path):
+                return False
+            return os.path.getmtime(self.file_path) != self.mtime
+        except OSError:
+            return False
+
     def _parse(self) -> None:
         """Parse fixed-width lines from the APL file."""
         if not os.path.exists(self.file_path):
             return
+
+        try:
+            self.mtime = os.path.getmtime(self.file_path)
+        except OSError:
+            self.mtime = 0.0
 
         with open(self.file_path, "r", encoding="latin1", errors="replace") as f:
             for line in f:
@@ -43,8 +81,12 @@ class APLDatabase:
                 # A1: Header Record
                 if rec_type == "A1":
                     self.effective_date = line[8:16].strip()
-                    if len(line) >= 60:
-                        self.agency_code = line[56:60].strip()
+                    ag = line[68:74].strip() if len(line) >= 74 else ""
+                    if not ag and len(line) >= 60:
+                        ag = line[56:60].strip()
+                    self.agency_code = ag
+                    if len(ag) >= 2 and ag[-2:].isalpha():
+                        self.state_code = ag[-2:].upper()
 
                 # D6: Category & Subcategory Definition
                 elif rec_type == "D6":
@@ -82,6 +124,14 @@ class APLDatabase:
                     size = line[194:204].strip() if len(line) >= 204 else ""
                     size_uom = line[204:214].strip() if len(line) >= 214 else ""
 
+                    raw_bqty = line[194:199].strip() if len(line) >= 199 else ""
+                    raw_psize = line[199:204].strip() if len(line) >= 204 else ""
+                    benefit_qty = (int(raw_bqty) / 100.0) if raw_bqty.isdigit() else None
+                    package_size = (int(raw_psize) / 100.0) if raw_psize.isdigit() else None
+                    eff_date = _format_apl_date(line[277:285]) if len(line) >= 285 else ""
+                    end_date = _format_apl_date(line[285:293]) if len(line) >= 293 else ""
+                    flags = line[293:296].strip() if len(line) >= 296 else ""
+
                     self.unique_upc_count += 1
                     item_info = {
                         "raw_upc": raw_upc,
@@ -93,8 +143,14 @@ class APLDatabase:
                         "uom": uom,
                         "size": size,
                         "size_uom": size_uom,
+                        "benefit_qty": benefit_qty,
+                        "package_size": package_size,
+                        "effective_date": eff_date,
+                        "end_date": end_date,
+                        "flags": flags,
                         "is_currency": (uom == "$$$" or (cat == "19" and not uom)),
                     }
+                    self.unique_items.append(item_info)
 
                     # Index by raw 17-char string
                     self.upc_map[raw_upc] = item_info
@@ -107,10 +163,13 @@ class APLDatabase:
                     # Index produce PLUs (100000000000XXXXX)
                     if raw_upc.startswith("100000000000"):
                         plu_tail = raw_upc[12:]
-                        if plu_tail not in self.upc_map:
+                        if plu_tail and plu_tail not in self.upc_map:
                             self.upc_map[plu_tail] = item_info
-                        if len(plu_tail) == 5 and plu_tail[:4] not in self.upc_map:
-                            self.upc_map[plu_tail[:4]] = item_info
+                        plu_nozero = plu_tail.lstrip("0")
+                        if plu_nozero and plu_nozero not in self.upc_map:
+                            self.upc_map[plu_nozero] = item_info
+                        if len(plu_nozero) == 5 and plu_nozero[:4] not in self.upc_map:
+                            self.upc_map[plu_nozero[:4]] = item_info
 
     def lookup_upc(self, upc: str) -> Optional[Dict[str, Any]]:
         """Look up item metadata for a given UPC or PLU string."""
@@ -147,7 +206,14 @@ class APLDatabase:
 
         return None
 
-    def lookup_category(self, cat: str, subcat: str = "000", is_nv_schema: bool = False) -> Dict[str, Any]:
+    def lookup_category(
+        self,
+        cat: str,
+        subcat: str = "000",
+        is_nv_schema: bool = False,
+        state: str = "",
+        custom_overrides: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Look up category metadata from APL, with fallback to USDA standards."""
         cat_p = str(cat).zfill(2)
         subcat_p = str(subcat).zfill(3)
@@ -182,17 +248,82 @@ class APLDatabase:
                 "is_currency": ent["is_currency"],
             }
 
-        # 3. Fallback to standard USDA definitions
-        return resolve_category(cat_p, subcat_p, is_nv_schema=is_nv_schema)
+        # 3. Fallback to custom overrides / standard USDA definitions
+        return resolve_category(
+            cat_p,
+            subcat_p,
+            is_nv_schema=is_nv_schema,
+            state=state,
+            custom_overrides=custom_overrides,
+        )
+
+    def search_items(self, query: str, limit: int = 200) -> List[Dict[str, Any]]:
+        """Search indexed D4 items by UPC, PLU, description keywords, or `cat:XX` filter."""
+        tokens = [t for t in str(query or "").strip().lower().split() if t]
+        if not tokens:
+            return self.unique_items[:limit]
+
+        cat_filters: List[str] = []
+        text_tokens: List[str] = []
+        for tok in tokens:
+            if tok.startswith("cat:") and len(tok) > 4:
+                cat_filters.append(tok[4:])
+            else:
+                text_tokens.append(tok)
+
+        ranked: List[Tuple[int, Dict[str, Any]]] = []
+        for it in self.unique_items:
+            if cat_filters:
+                cat_full = f"{it['cat']}/{it['subcat']}".lower()
+                if not any(cf == it["cat"].lower() or cf == cat_full for cf in cat_filters):
+                    continue
+
+            if text_tokens:
+                raw_upc = it["raw_upc"].lower()
+                stripped_upc = raw_upc.lstrip("0")
+                desc_lower = it["description"].lower()
+                haystack = " ".join([
+                    raw_upc,
+                    stripped_upc,
+                    desc_lower,
+                    it["cat"].lower(),
+                    it["cat_desc"].lower(),
+                    it["subcat_desc"].lower(),
+                    it["uom"].lower(),
+                ])
+                if not all(t in haystack for t in text_tokens):
+                    continue
+
+                if len(text_tokens) == 1 and text_tokens[0] in (raw_upc, stripped_upc):
+                    score = 0
+                elif all(desc_lower.startswith(t) for t in text_tokens[:1]):
+                    score = 1
+                else:
+                    score = 2
+            else:
+                score = 1
+
+            ranked.append((score, it))
+
+        ranked.sort(key=lambda pair: (pair[0], pair[1]["description"]))
+        return [pair[1] for pair in ranked[:limit]]
 
 
 # Global window session cache: window_id -> APLDatabase
 _WINDOW_APL_CACHE: Dict[int, APLDatabase] = {}
 
 
-def get_cached_apl(window_id: int) -> Optional[APLDatabase]:
-    """Retrieve active APL database for the specified window session."""
-    return _WINDOW_APL_CACHE.get(window_id)
+def get_cached_apl(window_id: int, auto_reload: bool = True) -> Optional[APLDatabase]:
+    """Retrieve active APL database for the specified window session, reloading if modified on disk."""
+    db = _WINDOW_APL_CACHE.get(window_id)
+    if db is not None and auto_reload and db.is_stale():
+        try:
+            reloaded = APLDatabase(db.file_path)
+            _WINDOW_APL_CACHE[window_id] = reloaded
+            return reloaded
+        except Exception as e:
+            print(f"[RapscallionEWicParser] Failed to reload modified APL {db.file_path}: {e}")
+    return db
 
 
 def set_cached_apl(window_id: int, apl_db: APLDatabase) -> None:
@@ -228,6 +359,8 @@ def discover_candidate_apls(active_file_path: Optional[str] = None, project_fold
             depth = 0 if rel == "." else rel.count(os.sep) + 1
             if depth >= 2:
                 dirs[:] = []
+            else:
+                dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".")]
             for fname in files:
                 lower = fname.lower()
                 if lower.endswith(".apl") or ("apl" in lower and lower.endswith(".txt")):

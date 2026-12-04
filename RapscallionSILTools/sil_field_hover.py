@@ -31,6 +31,7 @@ FALLBACK_COLORS = [
 ]
 
 CACHE_HEADERS = {}
+CACHE_CSV_HEADERS = {}
 
 
 def is_sil_or_csv_view(view):
@@ -43,12 +44,16 @@ def is_sil_or_csv_view(view):
         return False
 
     # 1. Scope check (fastest)
-    if view.score_selector(0, "text.rainbow.sil") > 0:
+    if (
+        view.score_selector(0, "text.rainbow.sil") > 0
+        or view.score_selector(0, "text.rainbow.csv") > 0
+        or view.score_selector(0, "text.rainbow.tsv") > 0
+    ):
         return True
 
     # 2. Syntax path check
     syntax = view.settings().get("syntax", "")
-    if "SIL" in syntax or "CSV" in syntax:
+    if "SIL" in syntax or "CSV" in syntax or "TSV" in syntax:
         return True
 
     # 3. File name check
@@ -58,7 +63,12 @@ def is_sil_or_csv_view(view):
 
     # 4. Tab name check
     tab_name = view.name() or ""
-    if "Results.csv" in tab_name or "Results.tsv" in tab_name or "Frequency.csv" in tab_name:
+    if (
+        "Results.csv" in tab_name
+        or "Results.tsv" in tab_name
+        or "Frequency.csv" in tab_name
+        or "Frequency.tsv" in tab_name
+    ):
         return True
 
     # 5. Sample text check
@@ -77,9 +87,15 @@ def get_column_color(view, col_index):
         return custom_colors[cycle_idx]
 
     scope = COLUMN_SCOPES[cycle_idx]
-    style = view.style_for_scope(scope)
-    fg_color = style.get("foreground")
-    return fg_color if fg_color else FALLBACK_COLORS[cycle_idx]
+    if hasattr(view, "style_for_scope"):
+        try:
+            style = view.style_for_scope(scope)
+            fg_color = style.get("foreground") if isinstance(style, dict) else None
+            if fg_color:
+                return fg_color
+        except Exception:
+            pass
+    return FALLBACK_COLORS[cycle_idx]
 
 
 def _extract_select_fields(raw_select_cols):
@@ -203,37 +219,228 @@ def find_csv_header_line_region(view):
     return view.line(0)
 
 
-def parse_csv_column_at_point(view, point):
-    """Detects (col_index, field_name) at point in a CSV view (skipping #/-- comment lines)."""
+def normalize_csv_sql_column_names(raw_headers):
+    """Normalize CSV/TSV headers using the exact SQLite rules used by `_ingest_csv_stream`."""
+    seen_counts = {}
+    cols = []
+    for i, h in enumerate(raw_headers):
+        raw_name = (h or "").strip().strip('"').strip("'")
+        if not raw_name:
+            raw_name = f"COL_{i + 1}"
+        cleaned = re.sub(r"[^\w]", "_", raw_name)
+        if not cleaned or cleaned[0].isdigit():
+            cleaned = f"COL_{cleaned}"
+
+        if cleaned in seen_counts:
+            seen_counts[cleaned] += 1
+            final_name = f"{cleaned}_{seen_counts[cleaned]}"
+        else:
+            seen_counts[cleaned] = 1
+            final_name = cleaned
+        cols.append(final_name.upper())
+    return cols
+
+
+def _count_unquoted_delimiter(line_str, delim):
+    in_q = False
+    cnt = 0
+    i = 0
+    n = len(line_str)
+    while i < n:
+        ch = line_str[i]
+        if ch == '"':
+            if in_q and i + 1 < n and line_str[i + 1] == '"':
+                i += 2
+                continue
+            in_q = not in_q
+        elif ch == delim and not in_q:
+            cnt += 1
+        i += 1
+    return cnt
+
+
+def detect_csv_delimiter(view, sample_lines=None):
+    """Detect delimiter (`,`, `\\t`, `;`, `|`) for a CSV/TSV view or sample lines."""
+    if view and view.is_valid():
+        fname = (view.file_name() or "").lower()
+        tab_name = view.name() or ""
+        syntax = view.settings().get("syntax", "") or ""
+        if fname.endswith(".tsv") or "Results.tsv" in tab_name or "Frequency.tsv" in tab_name or "TSV" in syntax:
+            return "\t"
+
+    lines = []
+    if sample_lines is not None:
+        lines = [ln for ln in sample_lines if not _is_csv_comment_or_blank(ln)][:6]
+    elif view and view.is_valid():
+        size = min(view.size(), 32768)
+        pt = 0
+        while pt < size and len(lines) < 6:
+            reg = view.line(pt)
+            txt = view.substr(reg)
+            if not _is_csv_comment_or_blank(txt):
+                lines.append(txt)
+            pt = reg.end() + 1
+
+    if not lines:
+        return ","
+
+    best_delim = ","
+    best_score = (-1, -1)
+    for delim in (",", "\t", ";", "|"):
+        counts = [_count_unquoted_delimiter(ln, delim) for ln in lines]
+        min_cnt = min(counts)
+        total_cnt = sum(counts)
+        if total_cnt <= 0:
+            continue
+        score = (1 if min_cnt > 0 else 0, total_cnt)
+        if score > best_score:
+            best_score = score
+            best_delim = delim
+    return best_delim
+
+
+def parse_csv_row_tokens(line_str, delimiter=","):
+    """Parse one delimited line into `[(start, end, raw_token, unescaped_value, was_quoted), ...]`."""
+    tokens = []
+    n = len(line_str)
+    if n > 0 and line_str.endswith("\r"):
+        n -= 1
+
+    tok_start = 0
+    i = 0
+    in_q = False
+    was_q = False
+
+    def _emit(end_pos):
+        raw = line_str[tok_start:end_pos].strip()
+        if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+            val = raw[1:-1].replace('""', '"')
+            q_flag = True
+        else:
+            val = raw
+            q_flag = was_q
+        tokens.append((tok_start, end_pos, raw, val, q_flag))
+
+    while i < n:
+        ch = line_str[i]
+        if ch == '"':
+            if in_q and i + 1 < n and line_str[i + 1] == '"':
+                i += 2
+                continue
+            in_q = not in_q
+            if in_q:
+                was_q = True
+            i += 1
+        elif ch == delimiter and not in_q:
+            _emit(i)
+            tok_start = i + 1
+            was_q = False
+            i += 1
+        else:
+            i += 1
+
+    _emit(n)
+    return tokens
+
+
+def get_csv_header_info(view):
+    """Return cached CSV/TSV header metadata `{begin, end, delimiter, headers, sql_headers}` for `view`."""
+    if not view or not view.is_valid():
+        return None
+    vid = view.id()
+    cc = view.change_count()
+    cached = CACHE_CSV_HEADERS.get(vid)
+    if cached and cached[0] == cc:
+        return cached[1]
+
+    header_reg = find_csv_header_line_region(view)
+    header_line = view.substr(header_reg) if header_reg else ""
+    if _is_csv_comment_or_blank(header_line):
+        CACHE_CSV_HEADERS[vid] = (cc, None)
+        return None
+
+    delimiter = detect_csv_delimiter(view)
+    tokens = parse_csv_row_tokens(header_line, delimiter=delimiter)
+    if not tokens:
+        CACHE_CSV_HEADERS[vid] = (cc, None)
+        return None
+
+    # For generic untagged buffers without SIL/CSV syntax, require at least 2 delimited header columns
+    fname = (view.file_name() or "").lower()
+    tab_name = view.name() or ""
+    syntax = view.settings().get("syntax", "") or ""
+    explicit_csv = (
+        fname.endswith((".csv", ".tsv"))
+        or "CSV" in syntax
+        or "TSV" in syntax
+        or "Results.csv" in tab_name
+        or "Results.tsv" in tab_name
+        or "Frequency.csv" in tab_name
+        or "Frequency.tsv" in tab_name
+        or view.score_selector(0, "text.rainbow.csv") > 0
+        or view.score_selector(0, "text.rainbow.tsv") > 0
+    )
+    if not explicit_csv and len(tokens) < 2:
+        CACHE_CSV_HEADERS[vid] = (cc, None)
+        return None
+
+    raw_headers = []
+    for idx, (_, _, _, val, _) in enumerate(tokens):
+        clean_h = val.strip()
+        raw_headers.append(clean_h if clean_h else f"Col {idx + 1}")
+    sql_headers = normalize_csv_sql_column_names(raw_headers)
+
+    info = {
+        "begin": header_reg.begin(),
+        "end": header_reg.end(),
+        "delimiter": delimiter,
+        "headers": raw_headers,
+        "sql_headers": sql_headers,
+    }
+    CACHE_CSV_HEADERS[vid] = (cc, info)
+    return info
+
+
+def parse_csv_cell_at_point(view, point):
+    """Return `(col_index, display_header, sql_col_name, raw_val, is_header_row)` at `point` in CSV/TSV view."""
     try:
         line = view.line(point)
         line_str = view.substr(line)
         if _is_csv_comment_or_blank(line_str):
-            return None, None
+            return None, None, None, None, False
 
-        header_reg = find_csv_header_line_region(view)
-        header_line = view.substr(header_reg)
-        reader = csv.reader([header_line])
-        headers = next(reader, None)
-        if not headers:
-            return None, None
+        info = get_csv_header_info(view)
+        if not info:
+            return None, None, None, None, False
+
+        delimiter = info["delimiter"]
+        tokens = parse_csv_row_tokens(line_str, delimiter=delimiter)
+        if not tokens:
+            return None, None, None, None, False
 
         rel_pt = point - line.begin()
-
-        in_quote = False
-        col_idx = 0
-        for i, ch in enumerate(line_str):
-            if i >= rel_pt:
+        col_idx = len(tokens) - 1
+        raw_tok = tokens[-1][2]
+        for idx, (t_start, t_end, r_tok, _, _) in enumerate(tokens):
+            if t_start <= rel_pt <= t_end:
+                col_idx = idx
+                raw_tok = r_tok
                 break
-            if ch == '"':
-                in_quote = not in_quote
-            elif ch == ',' and not in_quote:
-                col_idx += 1
 
-        field_name = headers[col_idx] if col_idx < len(headers) else f"Col {col_idx + 1}"
-        return col_idx, field_name
+        headers = info["headers"]
+        sql_headers = info["sql_headers"]
+        disp_name = headers[col_idx] if col_idx < len(headers) else f"Col {col_idx + 1}"
+        sql_name = sql_headers[col_idx] if col_idx < len(sql_headers) else normalize_csv_sql_column_names([disp_name])[0]
+        is_header = (line.begin() == info["begin"])
+        return col_idx, disp_name, sql_name, raw_tok, is_header
     except Exception:
-        return None, None
+        return None, None, None, None, False
+
+
+def parse_csv_column_at_point(view, point):
+    """Detects `(col_index, field_name)` at point in a CSV/TSV view (skipping #/-- comment lines)."""
+    col_idx, disp_name, _, _, _ = parse_csv_cell_at_point(view, point)
+    return col_idx, disp_name
 
 
 def get_table_name_at_point(view, point=None):
@@ -295,16 +502,24 @@ def build_hover_filter_sql(table_name, field_name, clean_val, has_quotes, negate
     return f"SELECT * FROM {tbl_ident} WHERE {cond};"
 
 
-def show_field_popup(view, point, col_index, field_name, raw_val):
+def show_field_popup(view, point, col_index, field_name, raw_val, sql_field_name=None, is_header=False):
     """Renders the styled field context card tooltip at the specified point."""
     try:
         val_trimmed = raw_val.strip() if raw_val else ""
+        target_sql_col = sql_field_name or field_name
 
-        has_quotes = (
-            (val_trimmed.startswith("'") and val_trimmed.endswith("'") and len(val_trimmed) >= 2) or
-            (val_trimmed.startswith('"') and val_trimmed.endswith('"') and len(val_trimmed) >= 2)
-        )
-        clean_val = val_trimmed[1:-1] if has_quotes else val_trimmed
+        if val_trimmed.startswith("'") and val_trimmed.endswith("'") and len(val_trimmed) >= 2:
+            has_quotes = True
+            clean_val = val_trimmed[1:-1].replace("''", "'")
+        elif val_trimmed.startswith('"') and val_trimmed.endswith('"') and len(val_trimmed) >= 2:
+            has_quotes = True
+            clean_val = val_trimmed[1:-1].replace('""', '"')
+        else:
+            has_quotes = False
+            clean_val = val_trimmed
+
+        if is_header:
+            clean_val = field_name
 
         safe_col = str(col_index + 1)
         safe_field = html.escape(field_name)
@@ -315,7 +530,7 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
         max_len = settings.get("hover_max_value_length", 80)
         show_actions = bool(settings.get("hover_show_actions", True))
 
-        if show_val:
+        if show_val and not is_header:
             display_val = clean_val if clean_val else "(empty)"
             if max_len > 0 and len(display_val) > max_len:
                 display_val = display_val[:max_len] + "..."
@@ -324,19 +539,30 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
         else:
             val_html = ""
 
+        header_badge = ' <span class="hdr-badge">(Header)</span>' if is_header else ""
+
         actions_html = ""
         if show_actions:
-            actions_html = (
-                '<div class="actions">'
-                '<a class="act" href="action:filter_eq">Filter =</a>'
-                ' <span class="sep">|</span> '
-                '<a class="act" href="action:filter_ne">Filter !=</a>'
-                ' <span class="sep">|</span> '
-                '<a class="act" href="action:freq">Freq</a>'
-                ' <span class="sep">|</span> '
-                '<a class="act-copy" href="action:copy">Copy</a>'
-                '</div>'
-            )
+            if is_header:
+                actions_html = (
+                    '<div class="actions">'
+                    '<a class="act" href="action:freq">Freq</a>'
+                    ' <span class="sep">|</span> '
+                    '<a class="act-copy" href="action:copy">Copy</a>'
+                    '</div>'
+                )
+            else:
+                actions_html = (
+                    '<div class="actions">'
+                    '<a class="act" href="action:filter_eq">Filter =</a>'
+                    ' <span class="sep">|</span> '
+                    '<a class="act" href="action:filter_ne">Filter !=</a>'
+                    ' <span class="sep">|</span> '
+                    '<a class="act" href="action:freq">Freq</a>'
+                    ' <span class="sep">|</span> '
+                    '<a class="act-copy" href="action:copy">Copy</a>'
+                    '</div>'
+                )
 
         popup_html = f"""
         <body id="sil-hover">
@@ -344,8 +570,8 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
                 div.card {{
                     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
                     padding: 5px 9px;
-                    background-color: color-mix(in srgb, var(--background) 94%, var(--foreground));
-                    border: 1px solid color-mix(in srgb, var(--foreground) 22%, transparent);
+                    background-color: color(var(--background) blend(var(--foreground) 94%));
+                    border: 1px solid color(var(--foreground) alpha(0.22));
                     border-radius: 4px;
                     font-size: 11px;
                 }}
@@ -360,6 +586,11 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
                     color: var(--foreground);
                     font-weight: 500;
                 }}
+                span.hdr-badge {{
+                    color: var(--yellowish);
+                    font-size: 10px;
+                    font-weight: bold;
+                }}
                 div.val {{
                     font-weight: bold;
                     margin-top: 3px;
@@ -367,7 +598,7 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
                 div.actions {{
                     margin-top: 5px;
                     padding-top: 4px;
-                    border-top: 1px solid color-mix(in srgb, var(--foreground) 15%, transparent);
+                    border-top: 1px solid color(var(--foreground) alpha(0.15));
                     font-size: 10px;
                 }}
                 a.act {{
@@ -381,12 +612,12 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
                     font-weight: bold;
                 }}
                 span.sep {{
-                    color: color-mix(in srgb, var(--foreground) 35%, transparent);
+                    color: color(var(--foreground) alpha(0.35));
                 }}
             </style>
             <div class="card">
                 <div class="header">
-                    <b class="col-title">Col {safe_col}:</b><span class="field-name">{safe_field}</span>
+                    <b class="col-title">Col {safe_col}:</b><span class="field-name">{safe_field}</span>{header_badge}
                 </div>
                 {val_html}
                 {actions_html}
@@ -401,11 +632,11 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
                     sublime.set_clipboard(clean_val)
                     sublime.status_message(f"Rapscallion Tools: SIL - Copied {field_name} value.")
                 elif href == "action:freq":
-                    view.run_command("sil_column_frequency", {"column_name": field_name})
-                elif href in ("action:filter_eq", "action:filter_ne"):
+                    view.run_command("sil_column_frequency", {"column_name": target_sql_col})
+                elif href in ("action:filter_eq", "action:filter_ne") and not is_header:
                     negate = href == "action:filter_ne"
                     tbl_name = get_table_name_at_point(view, point)
-                    sql = build_hover_filter_sql(tbl_name, field_name, clean_val, has_quotes, negate=negate)
+                    sql = build_hover_filter_sql(tbl_name, target_sql_col, clean_val, has_quotes, negate=negate)
                     s = sublime.load_settings("RapscallionSILTools.sublime-settings")
                     auto_run = bool(s.get("hover_filter_auto_run", True))
                     view.run_command("sil_sqlite_query", {
@@ -430,19 +661,25 @@ def show_field_popup(view, point, col_index, field_name, raw_val):
 class SilFieldHoverListener(sublime_plugin.EventListener):
     def on_close(self, view):
         try:
-            CACHE_HEADERS.pop(view.id(), None)
+            vid = view.id()
+            CACHE_HEADERS.pop(vid, None)
+            CACHE_CSV_HEADERS.pop(vid, None)
         except Exception as e:
             print(f"[Rapscallion Tools: SIL] Error in on_close: {e}")
 
     def on_post_save(self, view):
         try:
-            CACHE_HEADERS.pop(view.id(), None)
+            vid = view.id()
+            CACHE_HEADERS.pop(vid, None)
+            CACHE_CSV_HEADERS.pop(vid, None)
         except Exception as e:
             print(f"[Rapscallion Tools: SIL] Error in on_post_save: {e}")
 
     def on_modified(self, view):
         try:
-            CACHE_HEADERS.pop(view.id(), None)
+            vid = view.id()
+            CACHE_HEADERS.pop(vid, None)
+            CACHE_CSV_HEADERS.pop(vid, None)
         except Exception as e:
             print(f"[Rapscallion Tools: SIL] Error in on_modified: {e}")
 
@@ -467,13 +704,11 @@ class SilFieldHoverListener(sublime_plugin.EventListener):
             if col_idx is not None:
                 view.set_status("sil_col_indicator", f"Col {col_idx + 1}: {field_name}")
             else:
-                tab_name = view.name() or ""
-                file_name = view.file_name() or ""
-                if "Results.csv" in tab_name or file_name.lower().endswith(".csv"):
-                    c_idx, c_name = parse_csv_column_at_point(view, pt)
-                    if c_idx is not None:
-                        view.set_status("sil_col_indicator", f"Col {c_idx + 1}: {c_name}")
-                        return
+                c_idx, c_name, _, _, is_hdr = parse_csv_cell_at_point(view, pt)
+                if c_idx is not None:
+                    suffix = " (Header)" if is_hdr else ""
+                    view.set_status("sil_col_indicator", f"Col {c_idx + 1}: {c_name}{suffix}")
+                    return
                 view.erase_status("sil_col_indicator")
         except (IndexError, Exception):
             try:
@@ -494,11 +729,22 @@ class SilFieldHoverListener(sublime_plugin.EventListener):
                 return
 
             col_index, field_name, matched_token = parse_row_at_point(view, point)
-            if col_index is None:
+            if col_index is not None:
+                _, _, raw_val = matched_token
+                show_field_popup(view, point, col_index, field_name, raw_val)
                 return
 
-            _, _, raw_val = matched_token
-            show_field_popup(view, point, col_index, field_name, raw_val)
+            c_idx, c_name, sql_name, raw_val, is_hdr = parse_csv_cell_at_point(view, point)
+            if c_idx is not None:
+                show_field_popup(
+                    view,
+                    point,
+                    c_idx,
+                    c_name,
+                    raw_val,
+                    sql_field_name=sql_name,
+                    is_header=is_hdr,
+                )
         except Exception as e:
             print(f"[Rapscallion Tools: SIL] Error in on_hover: {e}")
 

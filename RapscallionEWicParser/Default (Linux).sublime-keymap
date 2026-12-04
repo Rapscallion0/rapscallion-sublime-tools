@@ -15,10 +15,40 @@
         "command": "ewic_analyze_transaction_by_id"
     },
 
+    // Audit Transaction at Cursor: Ctrl+Alt+W, T
+    {
+        "keys": ["ctrl+alt+w", "t"],
+        "command": "ewic_audit_transaction_at_cursor"
+    },
+
     // Audit All Transactions in Active Log File: Ctrl+Alt+W, A
     {
         "keys": ["ctrl+alt+w", "a"],
         "command": "ewic_audit_log"
+    },
+
+    // Audit Transaction Order (Chronological Log Trace): Ctrl+Alt+W, O
+    {
+        "keys": ["ctrl+alt+w", "o"],
+        "command": "ewic_audit_transaction_order"
+    },
+
+    // Batch Audit Log Folder: Ctrl+Alt+W, M
+    {
+        "keys": ["ctrl+alt+w", "m"],
+        "command": "ewic_batch_folder_audit"
+    },
+
+    // Diff Two TLV Snapshots: Ctrl+Alt+W, V
+    {
+        "keys": ["ctrl+alt+w", "v"],
+        "command": "ewic_diff_tlv_balances"
+    },
+
+    // Toggle Log Gutter Highlights: Ctrl+Alt+W, H
+    {
+        "keys": ["ctrl+alt+w", "h"],
+        "command": "ewic_toggle_log_highlights"
     },
 
     // Jump to Transaction Quick Panel: Ctrl+Alt+W, J
@@ -51,16 +81,58 @@
         "command": "ewic_load_apl_file"
     },
 
+    // Search Loaded APL Catalog: Ctrl+Alt+W, F
+    {
+        "keys": ["ctrl+alt+w", "f"],
+        "command": "ewic_search_apl"
+    },
+
     // Clear Active APL Cache: Ctrl+Alt+W, C
     {
         "keys": ["ctrl+alt+w", "c"],
         "command": "ewic_clear_apl_cache"
     },
 
+    // Filter Current Audit Report: Ctrl+Alt+W, R
+    {
+        "keys": ["ctrl+alt+w", "r"],
+        "command": "ewic_filter_report"
+    },
+
+    // Toggle Report Split-Pane Sync: Ctrl+Alt+W, Y
+    {
+        "keys": ["ctrl+alt+w", "y"],
+        "command": "ewic_toggle_report_sync"
+    },
+
+    // Toggle Report Inline Action Lenses: Ctrl+Alt+W, P
+    {
+        "keys": ["ctrl+alt+w", "p"],
+        "command": "ewic_toggle_report_phantoms"
+    },
+
     // Jump to Log Line from WIC Audit Report row: Enter
     {
         "keys": ["enter"],
         "command": "ewic_jump_to_report_line",
+        "context": [
+            { "key": "setting.is_ewic_report_view", "operator": "equal", "operand": true }
+        ]
+    },
+
+    // Jump to Next / Previous Warning or Failure in WIC Audit Report: ] / [
+    {
+        "keys": ["]"],
+        "command": "ewic_next_report_issue",
+        "args": { "forward": true },
+        "context": [
+            { "key": "setting.is_ewic_report_view", "operator": "equal", "operand": true }
+        ]
+    },
+    {
+        "keys": ["["],
+        "command": "ewic_next_report_issue",
+        "args": { "forward": false },
         "context": [
             { "key": "setting.is_ewic_report_view", "operator": "equal", "operand": true }
         ]

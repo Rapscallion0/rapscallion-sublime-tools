@@ -37,6 +37,26 @@
                                         "command": "sil_set_max_result_rows"
                                     },
                                     {
+                                        "caption": "Preview Pending SQL Updates (Diff)",
+                                        "command": "sil_preview_updates"
+                                    },
+                                    {
+                                        "caption": "Apply Pending SQL Updates to Source",
+                                        "command": "sil_apply_updates"
+                                    },
+                                    {
+                                        "caption": "Undo Last SQL Update",
+                                        "command": "sil_undo_last_update"
+                                    },
+                                    {
+                                        "caption": "Discard Pending SQL Updates",
+                                        "command": "sil_discard_updates"
+                                    },
+                                    {
+                                        "caption": "Export Updated File to New Tab",
+                                        "command": "sil_export_updated_copy"
+                                    },
+                                    {
                                         "caption": "-"
                                     },
                                     {
